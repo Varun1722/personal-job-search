@@ -1,0 +1,16 @@
+[project]
+name = "personal-job-search"
+version = "1.0.0"
+description = "Searches many job sites at once, and finds researchers to write to."
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.15",
+    "geonamescache>=3.0.2",
+    "nodejs-wheel-binaries>=24.19",
+    "playwright>=1.66",
+    "python-jobspy>=1.5.1",
+    "requests>=2.34",
+]
+
+[tool.uv]
+package = false
