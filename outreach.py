@@ -219,7 +219,7 @@ def logo(site: str) -> str:
     return link if link.startswith("https://") else ""
 
 
-SURE, DESK, LIKELY, INBOX, OPEN = range(5)  # reaches one person, read by people who hire, one person but nobody can confirm it, any other inbox, nothing to use yet
+SURE, DESK, LIKELY, INBOX, OPEN, GUESS = range(6)  # reaches one person, read by people who hire, one person but nobody can confirm it, any other inbox, nothing to use yet, only for the person to choose
 
 
 def _one_company(a: str, b: str) -> bool:
@@ -241,13 +241,22 @@ def _reach(who: dict, email: str, page: str, form: str, site: str, seen, exists)
         if state == "yes":
             return LIKELY if away else SURE, who | {"email": email, "note": f"This app could not see where it is printed, but the mailbox exists. {away}".strip()}
         return OPEN, who | {"email": email, "from": page, "checked": False}  # perhaps the AI made it up
-    other, why = (f"{name}@{at}", f"Printed as {email}, which does not work any more. This is the same name at {at}.") if email and old != at else \
-        (built(form, who["name"], at), "Not printed anywhere. It is built like their other addresses.")
-    state = exists(other) if at and other and other != email else "no"
-    if state in ("no", None):
-        return OPEN, who
-    rank, sure = {"yes": (SURE, " The mailbox exists."), "any": (LIKELY, " Their mail server takes every name, so nobody can confirm it.")}.get(state, (OPEN, ""))
-    return rank, who | {"email": other, "note": why + sure, "checked": bool(state)}
+    if email and at and old != at:
+        ways, why = [f"{name}@{at}"], f"Printed as {email}, which does not work any more. This is the same name at {at}."
+    elif known := at and built(form, who["name"], at):
+        ways, why = [known], "Not printed anywhere. It is built like their other addresses."
+    else:  # nobody shows how they build them, so try what small companies mostly do
+        ways, why = [at and built(f, who["name"], at) for f in ("first", "first.last", "flast")], ""
+    for other in ways:
+        state = exists(other) if other and other != email else "no"
+        if state == "yes":
+            return SURE, who | {"email": other, "note": f"{why or 'Not printed anywhere.'} The mailbox exists."}
+        if state in ("any", ""):
+            sure = " Their mail server takes every name, so nobody can confirm it." if state else ""
+            return LIKELY if why and state else GUESS, who | {"email": other, "note": (why or "A guess, because nobody's own address is printed.") + sure, "checked": bool(why and state)}
+        if state is None:
+            break
+    return OPEN, who
 
 
 def find_contact(r: dict, you: dict) -> dict:
@@ -296,6 +305,8 @@ def find_contact(r: dict, you: dict) -> dict:
         options.append(_reach(who, email, page, said(a, "form"), site, seen, exists))
         if options[-1][0] == SURE:
             left = 0
+        elif options[-1][0] == GUESS:
+            options.append((OPEN, who))  # without the guess
     boxes = [(e, page) for e, page in boxes if e and _for_you(e) and published(e, page, seen)]
     if site and not boxes and not any(rank == SURE for rank, _ in options):
         try:

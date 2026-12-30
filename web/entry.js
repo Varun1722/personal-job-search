@@ -9,7 +9,7 @@ const nameOf = (r) => r.contact.name || r.contact.email || 'them';
 const onLinkedIn = (r) => /^https?:\/\/([\w-]+\.)?linkedin\.com\//.test(r.contact.profile);
 const reachable = (r) => r.contact.email || onLinkedIn(r);
 const others = (r) => (r.people ?? []).filter((p) => reachable({ contact: p }));  // who else there is to write to
-const known = (p) => [p.role, p.name && (p.email || 'On LinkedIn')].filter(Boolean).join(' · ') || 'Shared inbox';
+const known = (p) => [p.role, p.name && (p.email || 'On LinkedIn'), p.email && p.checked === false && 'not confirmed'].filter(Boolean).join(' · ') || 'Shared inbox';
 const writeTo = attempt((r, p) => change(r.id, { contact: p, people: [...r.people.filter((x) => x !== p), r.contact] }));
 const GAP = /\[[A-Za-z][^\]\n]{2,}\](?!\()/;  // a part of a draft that only you can write
 
@@ -186,7 +186,7 @@ function mailCard(r) {
     how !== 'linkedin' && h('div', { class: 'line' }, h('label', { htmlFor: 'subject' }, 'Subject'), subject),
     body,
     r.wrote_before && !n && !later && h('p', { class: 'warn' }, `${r.wrote_before.planned ? 'An email to this address goes out' : 'You already wrote to this address'} on ${day(r.wrote_before.at)}, about ${[r.wrote_before.role, r.wrote_before.company].filter(Boolean).join(' at ')}. `, button(null, 'Open it', () => open(r.wrote_before.id))),
-    r.contact.email && r.contact.checked === false && !later && h('p', { class: 'warn' }, r.contact.from ? 'The AI named this address, but this app could not see it on the page. Look yourself first. ' : 'The mailbox check gave no answer, so this address may not exist. ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true } }))),
+    r.contact.email && r.contact.checked === false && !later && h('p', { class: 'warn' }, r.contact.from ? 'The AI named this address, but this app could not see it on the page. Look yourself first. ' : 'Nobody could confirm this address, so it may not exist. ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true } }))),
     h('div', { class: 'under' }, helper, resume, source, h('span', { class: 'grow' }), saved, count),
     later && h('p', { class: 'warn soft' }, 'It goes out from this computer, so leave it on with Job Finder running. If it is off then, the email goes out when it is back. If that is hours later, it waits here for you.'),
     foot);

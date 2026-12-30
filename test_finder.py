@@ -767,7 +767,7 @@ class Writing(Data):
         self.assertEqual([(p.get("name"), p.get("email")) for p in others], [(None, "careers@acme.test"), ("Rita Hall", None)])
         self.assertEqual(self.contact([(*self.HR, "")], {}, inbox="privacy@acme.test")[0].get("email"), None)
         got, _ = self.contact([(*self.BOSS, "hr@acme.test")], {})  # an inbox is not hers, whoever named it
-        self.assertEqual((got["name"], got["email"], pipeline.shared(got["email"]), self.asked), ("Ann Roe", "hr@acme.test", True, []))
+        self.assertEqual((got["name"], got["email"], pipeline.shared(got["email"]), "hr@acme.test" in self.asked), ("Ann Roe", "hr@acme.test", True, False))
 
     def test_an_address_that_nobody_prints_needs_a_mailbox(self):
         form = {"form": "first.last@acme.test", "inbox": "careers@acme.test"}
@@ -781,9 +781,21 @@ class Writing(Data):
         got, others = self.contact([(*self.HR, "")], {"*": "no"}, **form)
         self.assertEqual((got["email"], others), ("careers@acme.test", [rita]))
         got, others = self.contact([(*self.HR, "")], {"*": ""}, **form)  # the checks for today are used up: it stays, for the person to decide
-        self.assertEqual((got["email"], others), ("careers@acme.test", [rita | {"email": "rita.hall@acme.test", "note": "Not printed anywhere. It is built like their other addresses.", "checked": False}]))
+        self.assertEqual((got["email"], others), ("careers@acme.test", [rita, rita | {"email": "rita.hall@acme.test", "note": "Not printed anywhere. It is built like their other addresses.", "checked": False}]))
         got, others = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "")], {"*": "yes"}, form="first.last@acme.test")  # no check is spent once somebody can be reached for sure
         self.assertEqual((got["email"], others, self.asked), ("ann@acme.test", [rita], ["ann@acme.test"]))
+
+    def test_a_company_that_prints_no_address_at_all(self):
+        got, _ = self.contact([(*self.BOSS, "")], {"ann@acme.test": "yes"}, inbox="careers@acme.test")
+        self.assertEqual((got["email"], got["note"], got["checked"], self.asked), ("ann@acme.test", "Not printed anywhere. The mailbox exists.", True, ["ann@acme.test"]))
+        self.contact([(*self.BOSS, "")], {"aroe@acme.test": "yes"})
+        self.assertEqual(self.asked, ["ann@acme.test", "ann.roe@acme.test", "aroe@acme.test"])
+        ann = {"name": "Ann Roe", "role": "Founder"}
+        for answer, why in (("any", " Their mail server takes every name, so nobody can confirm it."), ("", "")):  # a guess is there to choose, and never chosen by itself
+            guess = ann | {"email": "ann@acme.test", "note": "A guess, because nobody's own address is printed." + why, "checked": False}
+            self.assertEqual((self.contact([(*self.BOSS, "")], {"*": answer}), self.asked), ((ann, [guess]), ["ann@acme.test"]))
+            got, others = self.contact([(*self.BOSS, "")], {"*": answer}, inbox="info@acme.test")
+            self.assertEqual((got["name"], got["email"], others), ("Ann Roe", "info@acme.test", [ann, guess]))
 
     def test_an_address_that_moved_with_the_company(self):
         got, _ = self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@acme.test": "yes"})
@@ -801,7 +813,7 @@ class Writing(Data):
             self.assertNotIn("note", self.contact([(*self.BOSS, near)], {"*": "yes"}, inbox="careers@acme.test")[0], near)
 
     def test_capital_letters_make_no_other_address(self):
-        got, others = self.contact([(*self.BOSS, "Ann@Acme.test"), (*self.HR, "Rita@Acme.test")], {"*": "yes"}, {"name": "Ann Roe", "bad": "ANN@acme.test"}, inbox="Jobs@acme.test")
+        got, others = self.contact([(*self.BOSS, "Ann@Acme.test"), (*self.HR, "Rita@Acme.test")], {"*": "yes", "ann.roe@acme.test": "no", "aroe@acme.test": "no"}, {"name": "Ann Roe", "bad": "ANN@acme.test"}, inbox="Jobs@acme.test")
         self.assertEqual((got["email"], [p.get("email") for p in others]), ("rita@acme.test", ["jobs@acme.test", None]))
         r = pipeline.new(company="Acme", contact={"email": "Jobs@Acme.test"}, people=[{"email": "RITA@acme.test"}])
         again = outreach.find_contact(r, ME)
@@ -833,8 +845,8 @@ class Writing(Data):
         self.assertEqual((got, others[0]["email"]), (mine, "rita@acme.test"))
         got, others = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "contact@acme.test")], {"*": "yes"}, {"name": "Ann Roe", "email": "contact@acme.test", "checked": True}, inbox="contact@acme.test")
         self.assertEqual((got["email"], others), ("ann@acme.test", [{"email": "contact@acme.test", "checked": True}, {"name": "Rita Hall", "role": "HR Business Partner"}]))
-        got, _ = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "rita@acme.test")], {"*": "yes"}, {"name": "Ann Roe", "bad": "ann@acme.test"})
-        self.assertEqual(got["email"], "rita@acme.test")  # the one that came back is not tried again
+        got, _ = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "rita@acme.test")], {"rita@acme.test": "yes"}, {"name": "Ann Roe", "bad": "ann@acme.test"})
+        self.assertEqual((got["email"], "ann@acme.test" in self.asked), ("rita@acme.test", False))  # the one that came back is not tried again
 
     def test_a_second_search_adds_to_the_first(self):
         self.contact([(*self.HR, "rita@acme.test")], {"*": "yes"}, about="Acme makes tools.")
