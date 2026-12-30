@@ -219,7 +219,7 @@ def logo(site: str) -> str:
     return link if link.startswith("https://") else ""
 
 
-SURE, DESK, LIKELY, INBOX, OPEN, GUESS = range(6)  # reaches one person, read by people who hire, one person but nobody can confirm it, any other inbox, nothing to use yet, only for the person to choose
+SURE, DESK, LIKELY, INBOX, OPEN, GUESS = range(6)  # reaches one person, read by people who hire, one person but not confirmed, any other inbox, nothing to use yet, only for the person to choose
 
 
 def _one_company(a: str, b: str) -> bool:
@@ -252,7 +252,7 @@ def _reach(who: dict, email: str, page: str, form: str, site: str, seen, exists)
         if state == "yes":
             return SURE, who | {"email": other, "note": f"{why or 'Not printed anywhere.'} The mailbox exists."}
         if state in ("any", ""):
-            sure = " Their mail server takes every name, so nobody can confirm it." if state else ""
+            sure = " Their mail server takes every name, so this app cannot confirm it." if state else ""  # the page looks for "takes every name"
             return LIKELY if why and state else GUESS, who | {"email": other, "note": (why or "A guess, because nobody's own address is printed.") + sure, "checked": bool(why and state)}
         if state is None:
             break

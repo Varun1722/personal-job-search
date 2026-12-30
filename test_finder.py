@@ -775,7 +775,7 @@ class Writing(Data):
         self.assertEqual((got["email"], got["checked"], got.get("from")), ("rita.hall@acme.test", True, None))
         self.assertIn("Not printed anywhere. It is built like their other addresses. The mailbox exists.", got["note"])
         got, others = self.contact([(*self.HR, "")], {"*": "any"}, **form)  # their server takes every name
-        self.assertEqual((got["email"], others[0]["email"], "nobody can confirm it" in others[0]["note"]), ("careers@acme.test", "rita.hall@acme.test", True))
+        self.assertEqual((got["email"], others[0]["email"], "this app cannot confirm it" in others[0]["note"]), ("careers@acme.test", "rita.hall@acme.test", True))
         self.assertEqual(self.contact([(*self.HR, "")], {"*": "any"}, **form | {"inbox": "info@acme.test"})[0]["email"], "rita.hall@acme.test")
         rita = {"name": "Rita Hall", "role": "HR Business Partner"}
         got, others = self.contact([(*self.HR, "")], {"*": "no"}, **form)
@@ -791,7 +791,7 @@ class Writing(Data):
         self.contact([(*self.BOSS, "")], {"aroe@acme.test": "yes"})
         self.assertEqual(self.asked, ["ann@acme.test", "ann.roe@acme.test", "aroe@acme.test"])
         ann = {"name": "Ann Roe", "role": "Founder"}
-        for answer, why in (("any", " Their mail server takes every name, so nobody can confirm it."), ("", "")):  # a guess is there to choose, and never chosen by itself
+        for answer, why in (("any", " Their mail server takes every name, so this app cannot confirm it."), ("", "")):  # a guess is there to choose, and never chosen by itself
             guess = ann | {"email": "ann@acme.test", "note": "A guess, because nobody's own address is printed." + why, "checked": False}
             self.assertEqual((self.contact([(*self.BOSS, "")], {"*": answer}), self.asked), ((ann, [guess]), ["ann@acme.test"]))
             got, others = self.contact([(*self.BOSS, "")], {"*": answer}, inbox="info@acme.test")

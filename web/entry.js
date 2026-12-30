@@ -176,17 +176,21 @@ function mailCard(r) {
   const face = [h('span', { class: 'face', 'aria-hidden': 'true' }, initial(nameOf(r))), h('span', { class: 'cut' }, nameOf(r))];
   const to = choices.length ? h('button', { type: 'button', class: 'to', title: 'Write to someone else there', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, choices) }, face, icon('down', 11)) : h('span', { class: 'to' }, face);
   const about = [r.contact.role, how !== 'linkedin' && r.contact.note, r.shared && (r.contact.name ? `This inbox is shared, so it may not reach ${r.contact.name}.` : 'This inbox is shared.')].filter(Boolean);
+  const doubt = r.contact.checked === false, check = (doubt || /takes every name/.test(r.contact.note)) && button(null, 'Copy and check on Allegrow', () => {
+    navigator.clipboard.writeText(r.contact.email);
+    window.open('https://www.allegrow.co/email-verifier', '_blank', 'noopener');
+  }, { title: 'A free checker that can often tell. It only lets people in, so this app cannot ask it for you.' });
   const from = r.contact.from, source = !r.contact.email ? null : /^https?:/.test(from) && URL.canParse(from) ? outside(from, `${r.contact.checked === false ? 'Said to be' : 'Printed'} on ${new URL(from).hostname.replace('www.', '')}`, icon('out', 11)) : from ? `From ${from}` : null;
   return h('section', { class: 'card mail', 'aria-label': 'Message' },
     h('header', null, h('b', { class: 'at' }, later ? [icon('clock', 14), `Goes out ${moment(later.on)}`] : how === 'linkedin' ? 'LinkedIn message' : n ? `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
     r.missed && h('p', { class: 'warn' }, r.missed),
     h('div', { class: 'line' }, h('span', null, 'From'), setup.gmail && how === 'gmail' ? h('span', { class: 'cut' }, setup.gmail) : how === 'linkedin' ? 'Your LinkedIn' : h('span', null, 'Your own mailbox. ', h('a', { class: 'link', href: '/?page=settings', 'data-go': 'settings' }, 'Connect Gmail'), ' to send or schedule from here')),
     h('div', { class: 'line' }, h('span', null, 'To'), h('div', { class: 'address grow' }, to, h('span', { class: 'soft small' }, r.contact.name && r.contact.email),
-      about.length > 0 && h('p', { class: 'soft' }, about.join(' · '), r.shared && look && !r.searched && [' ', h('button', { type: 'button', onclick: look }, 'Find a direct address')])), !later && button('link small', 'Edit', () => editContact(r))),
+      about.length > 0 && h('p', { class: 'soft' }, about.join(' · '), r.shared && look && !r.searched && [' ', h('button', { type: 'button', onclick: look }, 'Find a direct address')], !doubt && check && [' ', check])), !later && button('link small', 'Edit', () => editContact(r))),
     how !== 'linkedin' && h('div', { class: 'line' }, h('label', { htmlFor: 'subject' }, 'Subject'), subject),
     body,
     r.wrote_before && !n && !later && h('p', { class: 'warn' }, `${r.wrote_before.planned ? 'An email to this address goes out' : 'You already wrote to this address'} on ${day(r.wrote_before.at)}, about ${[r.wrote_before.role, r.wrote_before.company].filter(Boolean).join(' at ')}. `, button(null, 'Open it', () => open(r.wrote_before.id))),
-    r.contact.email && r.contact.checked === false && !later && h('p', { class: 'warn' }, r.contact.from ? 'The AI named this address, but this app could not see it on the page. Look yourself first. ' : 'Nobody could confirm this address, so it may not exist. ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true } }))),
+    r.contact.email && doubt && !later && h('p', { class: 'warn' }, r.contact.from ? 'The AI named this address, but this app could not see it on the page. Look yourself first. ' : 'This app could not confirm this address, so it may not exist. ', check, ' · ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true, from: r.contact.from || 'you', note: '' } }))),
     h('div', { class: 'under' }, helper, resume, source, h('span', { class: 'grow' }), saved, count),
     later && h('p', { class: 'warn soft' }, 'It goes out from this computer, so leave it on with Job Finder running. If it is off then, the email goes out when it is back. If that is hours later, it waits here for you.'),
     foot);
