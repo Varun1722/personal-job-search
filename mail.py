@@ -14,7 +14,7 @@ import ssl
 from datetime import date, datetime
 from email.message import EmailMessage
 from email.policy import default
-from email.utils import formataddr, formatdate, make_msgid, parseaddr, parsedate_to_datetime
+from email.utils import formataddr, formatdate, make_msgid, parsedate_to_datetime
 from pathlib import Path
 
 REFUSED = "Gmail did not accept that. Use an app password (16 letters), not your normal password, and check the address."
@@ -22,7 +22,8 @@ _HEADERS = "FROM DATE SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED X
 
 
 def _smtp(address: str, password: str) -> smtplib.SMTP_SSL:
-    s = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30, context=ssl.create_default_context())
+    # Without a name, Python looks up the name of this computer. That takes 5 seconds on a Mac, and the name ends up in every email.
+    s = smtplib.SMTP_SSL("smtp.gmail.com", 465, local_hostname="localhost", timeout=30, context=ssl.create_default_context())
     try:
         s.login(address, password)
     except smtplib.SMTPException:
@@ -87,7 +88,8 @@ def answers(address: str, password: str, since: date, ids: set[str], people: set
                 for part in box.fetch(b",".join(numbers[at:at + 200]), f"(BODY.PEEK[HEADER.FIELDS ({_HEADERS})])")[1]:
                     if isinstance(part, tuple) and (m := classify(email.message_from_bytes(part[1], policy=default), ids, people)):
                         if m["kind"] == "reply":
-                            raw = box.fetch(part[0].split()[0], "(BODY.PEEK[]<0.200000>)")[1][0][1]
+                            found = box.fetch(part[0].split()[0], "(BODY.PEEK[]<0.200000>)")[1]
+                            raw = next((p[1] for p in found if isinstance(p, tuple)), b"")
                             m["text"] = said(email.message_from_bytes(raw, policy=default))
                         out.append(m)
     except (imaplib.IMAP4.error, OSError) as e:
@@ -98,8 +100,11 @@ def answers(address: str, password: str, since: date, ids: set[str], people: set
 def classify(m: EmailMessage, ids: set[str], people: set[str]) -> dict | None:
     """What kind of message this is, from its headers alone. None when it has nothing to do with your applications."""
     get = lambda name: str(m.get(name) or "")  # noqa: E731
+    if get("Message-ID").strip() in ids:  # an email you sent to yourself
+        return None
     refs = re.findall(r"<[^<>\s]+>", f"{get('In-Reply-To')} {get('References')}")
-    sender, failed = parseaddr(get("From"))[1].lower(), get("X-Failed-Recipients").lower()
+    sender = (re.findall(r"[^\s<>\"',;:()]+@[^\s<>\"',;:()]+", get("From")) or [""])[-1].lower()  # the last one: names can hold anything, like "Roe, Ann"
+    failed = get("X-Failed-Recipients").lower()
     bounced = bool(failed) or sender.startswith(("mailer-daemon@", "postmaster@"))
     if not ids & set(refs) and ((failed if bounced else sender) not in people or get("Precedence").lower() in ("bulk", "list")):  # a newsletter is no answer
         return None

@@ -602,10 +602,24 @@ class Mail(unittest.TestCase):
     def test_what_an_email_in_the_inbox_is(self):
         kind = lambda **headers: (mail.classify(self.incoming(**headers), {"<sent1>"}, {"ann@acme.test"}) or {}).get("kind")  # noqa: E731
         ann, robot = "Ann <ann@acme.test>", "mailer-daemon@googlemail.com"
-        self.assertEqual([kind(From=ann), kind(From="boss@acme.test", References="<x> <sent1>")], ["reply", "reply"])
-        self.assertEqual([kind(From="shop@shop.test"), kind(From=ann, Precedence="bulk"), kind(From=robot, X_Failed_Recipients="else@x.test")], [None] * 3)
+        self.assertEqual([kind(From=ann), kind(From="Roe, Ann <ann@acme.test>"), kind(From="boss@acme.test", References="<x> <sent1>")], ["reply"] * 3)
+        self.assertEqual([kind(From="shop@shop.test"), kind(From='"ann@acme.test" <note@social.test>'), kind(From=ann, Precedence="bulk"), kind(From=robot, X_Failed_Recipients="else@x.test"),
+                          kind(From=ann, Message_ID="<sent1>")], [None] * 5)  # the last one is your own email
         self.assertEqual([kind(From=ann, Auto_Submitted="auto-replied"), kind(From=ann, Subject="Out of office: Hello")], ["away", "away"])
         self.assertEqual(kind(From=robot, X_Failed_Recipients="ann@acme.test"), "bounce")
+
+    def test_reads_the_inbox_without_changing_it(self):
+        head, rest = b"From: Ann <ann@acme.test>\r\nMessage-ID: <r1>\r\n\r\n", b"Yes!\r\n> Hi Ann"
+        box = mock.MagicMock()
+        box.__enter__.return_value = box
+        box.search.return_value = "OK", [b"1 2"]
+        box.fetch.side_effect = [("OK", [(b"1 (BODY[HEADER.FIELDS (FROM)] {23}", b"From: shop@shop.test\r\n\r\n"), b")", (b"2 (BODY[HEADER.FIELDS (FROM)] {47}", head), b")"]),
+                                 ("OK", [b"2 (FLAGS ())", (b"2 (BODY[]<0> {61}", head + rest), b")"])]  # servers may add news of their own to an answer
+        with mock.patch.object(mail, "_imap", return_value=box):
+            got = mail.answers("sam@x.test", "p", date.today(), set(), {"ann@acme.test"})
+        self.assertEqual([(m["kind"], m["id"], m["text"]) for m in got], [("reply", "<r1>", "Yes!")])
+        box.select.assert_called_once_with("INBOX", readonly=True)
+        self.assertTrue(all("PEEK" in c.args[1] for c in box.fetch.call_args_list))  # so that nothing is marked as read
 
     def test_only_the_new_words_of_an_answer(self):
         for text in ("Yes!\n\nOn Mon, 4 May 2026 at 10:00, Sam Poe <sam@x.test>\nwrote:\n> Hi", "Yes!\n-----Original Message-----\nFrom: Sam", "Yes!\n> Hi Ann"):
