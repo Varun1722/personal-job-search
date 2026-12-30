@@ -2,7 +2,7 @@
 name = "personal-job-search"
 version = "1.0.0"
 description = "Searches many job sites at once, keeps track of your applications, and finds researchers to write to."
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.16"  # a newer one has no ready-made packages in uv.lock, so a new laptop would have to compile them
 dependencies = [
     "beautifulsoup4>=4.15",
     "geonamescache>=3.0.2",

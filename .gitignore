@@ -1,39 +1,24 @@
-# Private, never push: keys, search settings, job results, researchers' addresses, the guest browser profile
-/data/
-.env
-.env.*
-*.pem
+# Only what is listed here can go to GitHub. Anything else in this folder stays on your computer: the data folder with
+# your keys, pipeline and results, your resume, screenshots, exports, notes, and the settings of editors and AI tools.
+/*
+!/.github/
+!/.gitignore
+!/deploy/
+!/vendor/
+!/web/
+!/*.py
+!/AGENTS.md
+!/LICENSE
+!/README.md
+!/boards.mjs
+!/companies.json
+!/pyproject.toml
+!/start.sh
+!/uv.lock
+
+# Never, in any folder
+.env*
 *.key
-/credentials*
-/secrets*
-/token*
-
-# Your own documents, lists and logs, if you keep them in this folder
-/[Cc][Vv]*
-/[Rr]esume*
-/[Cc]over*
-/*.pdf
-/*.doc
-/*.docx
-/*.csv
-/*.xlsx
-/*.txt
-/*.log
-
-# Private notes, settings and chat logs of AI tools and editors. What everyone should read goes in AGENTS.md
-CLAUDE.local.md
-/.claude/
-/.codex/
-/.cursor/
-/.gemini/
-/.omp/
-.aider*
-/.idea/
-/.vscode/
-
-# Installed on the first run
-/.venv/
-/.uv/
-__pycache__/
-
+*.pem
 .DS_Store
+__pycache__/
