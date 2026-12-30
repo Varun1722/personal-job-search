@@ -18,7 +18,7 @@ The AI app runs it on its own computer in the cloud, so your phone and laptop ca
 
 | App | Do this once |
 |---|---|
-| Gemini | Open Settings, then Task settings, and turn on **Network access for remote computer**. Then choose **Task** below the text box and paste. |
+| Gemini, in the phone app or at [gemini.google.com](https://gemini.google.com) | Open Settings, then Task settings, and turn on **Network access for remote computer**. Then choose **Task** next to the text box and paste. |
 | ChatGPT | Choose **Work**, then paste. |
 | Claude | [Fork this repository](https://github.com/Varun1722/personal-job-search/fork). At [claude.ai/code/routines](https://claude.ai/code/routines), create a task with your fork and an environment whose network access is **Full**, then paste. |
 | Muse | Nothing. Paste into a chat. |

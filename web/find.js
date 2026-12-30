@@ -1,5 +1,5 @@
 // Finding jobs, and finding the people who research a topic. What is found goes into the pipeline.
-import { $, ago, api, attempt, copy, field, fill, go, grows, h, icon, outside, paper, spinner, toast } from './ui.js';
+import { $, ago, api, attempt, copy, field, fill, go, grows, h, icon, menu, outside, paper, spinner, toast } from './ui.js';
 import { S, begin, refresh, saveYou } from './state.js';
 
 const list = (text) => text.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
@@ -30,7 +30,8 @@ function jobs() {
   countries = [...f.countries];
   const input = (name, value, props) => h('input', { name, value: value ?? '', autocomplete: 'off', ...props });
   const words = (name, value, props) => grows(h('textarea', { name, value, rows: 1, ...props }));
-  const add = h('input', { list: 'countries', placeholder: 'Another country', 'aria-label': 'Another country', onchange: addCountry, onkeydown(e) { if (e.key === 'Enter') { e.preventDefault(); addCountry(); } } });
+  // Not a <datalist>: in browsers built on Electron its list cannot scroll.
+  const add = h('button', { type: 'button', class: 'plain', 'aria-haspopup': 'dialog', onclick: () => menu(add, setup.countries.filter(([, iso]) => !countries.includes(iso)).map(([label, iso]) => ({ label, act() { countries.push(iso); drawCountries(); } }))) }, icon('plus', 14), 'Add a country');
   form = h('form', { onsubmit: attempt(submit), oninput: drawPrompt },
     h('section', { class: 'card rows' }, h('header', null, icon('fit'), h('h2', null, 'What you want')), h('p', null, 'A job is left out only when its ad says that it does not fit.'),
       line('Job titles', words('roles', f.roles.join(', '), { required: true, placeholder: 'AI engineer, machine learning engineer', 'aria-label': 'Job titles, separated by commas' })),
@@ -39,7 +40,7 @@ function jobs() {
       line('Lowest pay a year', h('div', { class: 'row' }, input('min_salary', f.min_salary || '', { type: 'number', min: 0, step: 'any', placeholder: 'Any', 'aria-label': 'Lowest pay for a year' }),
         h('select', { name: 'currency', 'aria-label': 'Currency' }, h('option', { value: '' }, "The country's"), setup.currencies.map((c) => h('option', { value: c, selected: c === f.currency }, c)))))),
     h('section', { class: 'card rows' }, h('header', null, icon('stage'), h('h2', null, 'Where')),
-      line('Countries', h('div', { class: 'checks', id: 'picks' }), h('div', { class: 'row', style: 'margin-top: 10px' }, add, h('datalist', { id: 'countries' }, setup.countries.map((c) => h('option', { value: c[0] }))))),
+      line('Countries', h('div', { class: 'checks', id: 'picks' }), h('div', { style: 'margin-top: 10px' }, add)),
       line('Cities', input('cities', f.cities.join(', '), { placeholder: 'Any city', 'aria-label': 'Only these cities, separated by commas' })),
       h('label', { class: 'line' }, h('span', { class: 'name' }, 'Remote jobs'), h('span', { class: 'value' }, 'Include them'), h('input', { type: 'checkbox', class: 'toggle', name: 'remote', checked: f.remote }))),
     h('section', { class: 'card rows' }, h('header', null, icon('find'), h('h2', null, 'Job sites')),
@@ -71,19 +72,12 @@ function drawSites() {
   }));
   drawPrompt();
 }
-function addCountry(e) {
-  const box = e?.target ?? form.querySelector('input[list]'), hit = S.setup.countries.find((c) => c[0].toLowerCase() === box.value.trim().toLowerCase());
-  if (hit) { if (!countries.includes(hit[1])) countries.push(hit[1]); box.value = ''; drawCountries(); }
-  return hit;
-}
 
 const asked = () => ({ roles: list(form.roles.value), cities: list(form.cities.value), exclude: list(form.exclude.value), countries, remote: form.remote.checked, years: form.years.value, min_salary: form.min_salary.value, currency: form.currency.value,
   days: $('#days').value, save_max: $('#save_max')?.value ?? S.setup.form.save_max, sources: [...form.querySelectorAll('[name=sources]:checked')].map((i) => i.value) });
 
 async function submit(e) {
   e.preventDefault();
-  const typed = form.querySelector('input[list]').value.trim();
-  if (typed && !addCountry()) throw new Error('Unknown country: ' + typed);
   const q = asked();
   await begin('search', q);
   S.setup.form = { ...S.setup.form, ...q, years: q.years === '' ? null : +q.years, min_salary: +q.min_salary, days: +q.days };

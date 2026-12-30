@@ -22,7 +22,7 @@ export function h(tag, props, ...kids) {
   for (const [k, v] of Object.entries(props ?? {})) {
     if (v === null || v === undefined || v === false) continue;
     if (k === 'class') el.className = v;
-    else if (k in el && k !== 'list') el[k] = v;
+    else if (k in el) el[k] = v;
     else el.setAttribute(k, v);
   }
   el.append(...real(kids));
@@ -90,19 +90,23 @@ export function toast(text, { bad, label, act } = {}) {
 export const attempt = (work) => async (...args) => { try { return await work(...args); } catch (e) { toast(e.message, { bad: true }); } };
 
 export function menu(button, items, note) {
-  const box = h('div', { class: 'menu', popover: 'auto', role: 'menu' }, items.map((i) => i === '-' ? h('hr')
-    : h('button', { type: 'button', role: 'menuitem', onclick() { box.hidePopover(); i.act(); } }, i.dot && h('span', { class: 'dot ' + i.dot }), i.below ? h('span', { class: 'two' }, i.label, h('small', null, i.below)) : i.label, i.hint && h('small', null, i.hint), i.on && icon('check', 14))), note && h('p', { onclick(e) { if (e.target.closest('button')) box.hidePopover(); } }, note));
+  const words = (text) => ' ' + text.toLowerCase().replace(/[-(]/g, ' ').trim();
+  const find = items.length > 20 && h('input', { type: 'search', placeholder: 'Type to find', 'aria-label': 'Type to find', oninput() { for (const b of box.querySelectorAll('button')) b.hidden = !words(b.textContent).includes(words(find.value)); } });
+  const box = h('div', { class: 'menu', popover: 'auto', role: find ? 'dialog' : 'menu', 'aria-label': find && button.textContent }, find, items.map((i) => i === '-' ? h('hr')
+    : h('button', { type: 'button', role: !find && 'menuitem', onclick() { box.hidePopover(); i.act(); } }, i.dot && h('span', { class: 'dot ' + i.dot }), i.below ? h('span', { class: 'two' }, i.label, h('small', null, i.below)) : i.label, i.hint && h('small', null, i.hint), i.on && icon('check', 14))), note && h('p', { onclick(e) { if (e.target.closest('button')) box.hidePopover(); } }, note));
   document.body.append(box);
   box.addEventListener('toggle', (e) => { if (e.newState === 'closed') { box.remove(); button.focus(); } });
   box.addEventListener('keydown', (e) => {
-    const all = [...box.querySelectorAll('button')], at = all.indexOf(document.activeElement);
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); all.at((at + (e.key === 'ArrowDown' ? 1 : -1)) % all.length).focus(); }
+    const all = [...box.querySelectorAll('button:not([hidden])')], at = all.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); all.at((at + (e.key === 'ArrowDown' ? 1 : at < 0 ? 0 : -1)) % all.length)?.focus(); }
+    if (e.key === 'Enter' && find && at < 0 && find.value.trim()) { e.preventDefault(); all[0]?.click(); }  // else the same key press opens it again
   });
   box.showPopover();
   const b = button.getBoundingClientRect(), m = box.getBoundingClientRect();
   box.style.left = Math.max(8, Math.min(b.left, innerWidth - m.width - 8)) + 'px';
   box.style.top = (b.bottom + m.height + 6 > innerHeight ? Math.max(8, b.top - m.height - 4) : b.bottom + 4) + 'px';
-  $('button', box).focus();
+  if (find) Object.assign(box.style, { width: m.width + 'px', height: m.height + 'px' });  // so that it stays put while you type
+  (find || $('button', box)).focus();
 }
 
 export const field = (label, name, { rows, options, hint, ...props } = {}) => h('label', { class: 'field' }, label,
