@@ -75,12 +75,14 @@ export function ago(at) {
   if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h ago`;
   return minutes < 60 * 24 * 30 ? `${Math.floor(minutes / 60 / 24)}d ago` : day(at);
 }
-export const day = (at, year) => new Date(at.length === 10 ? at + 'T00:00' : at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year && { year: 'numeric' }) });
+/** The year is only left out when it is this one. Only then the list has room for the weekday. */
+const date = (at, more) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(at.startsWith(new Date().getFullYear()) ? more : { year: 'numeric' }) });
+export const day = (at, year) => date(at.length === 10 ? at + 'T00:00' : at, year && { year: 'numeric' });
 const local = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);  // as a date field writes it: 2026-05-04T08:00
 export const rightNow = () => local(new Date());
 export const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return local(d).slice(0, 10); };
 /** "Mon 4 May, 8:00 AM", or "tomorrow, 8:00 AM" when it need not be exact. */
-export const moment = (at, exact) => `${(!exact && { [inDays(0)]: 'today', [inDays(1)]: 'tomorrow' }[at.slice(0, 10)]) || new Date(at).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}, ${new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+export const moment = (at, exact) => `${(!exact && { [inDays(0)]: 'today', [inDays(1)]: 'tomorrow' }[at.slice(0, 10)]) || date(at, { weekday: 'short' })}, ${new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
 
 export function toast(text, { bad, label, act } = {}) {
   const box = h('div', { class: bad && 'bad' }, text, label && h('button', { type: 'button', onclick() { box.remove(); act(); } }, label));

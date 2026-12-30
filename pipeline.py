@@ -375,7 +375,7 @@ def when(on: str, today: date) -> str:
     day, hour = date.fromisoformat(on[:10]), int(on[11:13] or 0)
     clock = f" at {hour % 12 or 12}:{on[14:16]} {'AM' if hour < 12 else 'PM'}" if len(on) > 10 else ""
     near = {0: "today", 1: "tomorrow", -1: "yesterday"}.get((day - today).days)
-    return (near or f"{day.day} {day:%b}") + clock
+    return (near or f"{day.day} {day:%b}" + (f" {day.year}" if day.year != today.year else "")) + clock
 
 
 def waits(r: dict) -> tuple[int, ...]:

@@ -470,10 +470,13 @@ class Applications(Data):
             pipeline.update([id], {"remind": {"on": "soon"}})
 
     def test_an_interview_is_on_top_the_day_before(self):
-        on = date.today() + timedelta(days=2)
-        id = self.row(stage="Interview", remind={"on": f"{on}T16:00", "what": "Interview"})
-        self.assertEqual([self.step(id, n)[1:] for n in (0, 1, 3)],
-                         [(f"Interview {on.day} {on:%b} at 4:00 PM", False), ("Interview tomorrow at 4:00 PM", True), ("How did it go?", True)])
+        id = self.row(stage="Interview", remind={"on": "2027-05-04T16:00", "what": "Interview"})
+        self.assertEqual([pipeline.next_step(self.now(id), date(2027, 5, day))[1:] for day in (2, 3, 5)],
+                         [("Interview 4 May at 4:00 PM", False), ("Interview tomorrow at 4:00 PM", True), ("How did it go?", True)])
+
+    def test_a_date_in_another_year_says_so(self):
+        self.assertEqual([pipeline.when(on, date(2026, 12, 31)) for on in ("2026-12-01", "2027-01-01T08:00", "2027-12-31T01:00")],
+                         ["1 Dec", "tomorrow at 8:00 AM", "31 Dec 2027 at 1:00 AM"])
 
     def message(self, kind="reply", sender="ann@acme.test", refs=()):
         return {"id": "<m1>", "refs": list(refs), "from": sender, "kind": kind, "at": pipeline.stamp(), "text": "Yes"}
@@ -487,7 +490,7 @@ class Applications(Data):
 
     def test_a_recruiter_hears_from_you_once_a_month(self):
         id, day = self.row(company="Some Agency", role="", recruiter=True, stage="Contacted"), date.today() + timedelta(days=30)
-        self.assertEqual((self.step(id), self.step(id, 30)), (("wait", f"Check in {day.day} {day:%b}", False), ("follow", "Check in", True)))
+        self.assertEqual((self.step(id), self.step(id, 30)), (("wait", f"Check in {pipeline.when(day.isoformat(), date.today())}", False), ("follow", "Check in", True)))
         pipeline.record_sent(id, "Hello", "Still looking", "browser")
         self.assertEqual([self.step(id, n)[0] for n in (8, 29, 30)], ["wait", "wait", "follow"])  # and not after 4 and 8 days, like a company
         self.assertEqual(pipeline.next_step(self.now(id), day, follow_ups=False), ("wait", "Waiting for them", False))
@@ -787,6 +790,14 @@ class Scheduled(Data):
         with self.assertRaisesRegex(ValueError, "Connect Gmail first"):
             app.schedule(good)
         self.assertIsNone(self.now(id).get("later"))
+
+    def test_at_most_three_months_ahead(self):
+        id, last = self.later(), ahead(days=92)
+        mail_at = lambda on: app.schedule({"id": id, "after": 0, "on": on, "subject": "Hello", "body": "Hi Ann"})  # noqa: E731
+        mail_at(last)
+        with self.assertRaisesRegex(ValueError, "Check the year"):
+            mail_at(ahead(days=93))
+        self.assertEqual(self.now(id)["later"]["on"], last)  # the wrong time did not replace the right one
 
     def test_the_resume_goes_along(self):
         app.save_resume({"data": "JVBERi0xLjQ=", "name": "Sam.pdf"})

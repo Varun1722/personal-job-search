@@ -282,6 +282,8 @@ def schedule(body: dict) -> None:
         on = datetime.fromisoformat(body["on"])
         if on <= datetime.now():
             raise ValueError("Pick a time that is still to come.")
+        if on > datetime.now() + timedelta(days=92):
+            raise ValueError("That is more than three months away. Check the year.")
         pipeline.plan(r["id"], {"on": on.isoformat(timespec="minutes"), "made": now(), "attach": bool(body.get("attach"))}, draft=text)
 
 
