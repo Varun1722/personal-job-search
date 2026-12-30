@@ -244,9 +244,10 @@ def _reach(who: dict, email: str, page: str, form: str, site: str, seen, exists)
     other, why = (f"{name}@{at}", f"Printed as {email}, which does not work any more. This is the same name at {at}.") if email and old != at else \
         (built(form, who["name"], at), "Not printed anywhere. It is built like their other addresses.")
     state = exists(other) if at and other and other != email else "no"
-    if state not in ("yes", "any"):
+    if state in ("no", None):
         return OPEN, who
-    return SURE if state == "yes" else LIKELY, who | {"email": other, "note": f"{why} {'The mailbox exists.' if state == 'yes' else 'Their mail server takes every name, so nobody can confirm it.'}"}
+    rank, sure = {"yes": (SURE, " The mailbox exists."), "any": (LIKELY, " Their mail server takes every name, so nobody can confirm it.")}.get(state, (OPEN, ""))
+    return rank, who | {"email": other, "note": why + sure, "checked": bool(state)}
 
 
 def find_contact(r: dict, you: dict) -> dict:
@@ -269,13 +270,14 @@ def find_contact(r: dict, you: dict) -> dict:
         raise RuntimeError("Nobody found on the web. Add their website, or a contact you know." if ai else "Add their website first, or a contact you know.")
     about, seen, left, takes_all = said(a, "about"), a.get("seen", ()), 3, set()
 
-    def exists(email: str) -> str:
+    def exists(email: str) -> str | None:
+        """What `mailbox` says. None when it was not asked."""
         nonlocal left  # 25 checks a day are free: no more than three for one company, and none once somebody can be reached for sure
         at = email.partition("@")[2]
         if email == have.get("bad"):
             return "no"
         if at in takes_all or not left:
-            return "any" if at in takes_all else ""
+            return "any" if at in takes_all else None
         left -= 1
         answer = mailbox(email)
         if answer == "any":

@@ -186,7 +186,7 @@ function mailCard(r) {
     how !== 'linkedin' && h('div', { class: 'line' }, h('label', { htmlFor: 'subject' }, 'Subject'), subject),
     body,
     r.wrote_before && !n && !later && h('p', { class: 'warn' }, `${r.wrote_before.planned ? 'An email to this address goes out' : 'You already wrote to this address'} on ${day(r.wrote_before.at)}, about ${[r.wrote_before.role, r.wrote_before.company].filter(Boolean).join(' at ')}. `, button(null, 'Open it', () => open(r.wrote_before.id))),
-    r.contact.email && r.contact.checked === false && !later && h('p', { class: 'warn' }, 'The AI named this address, but this app could not see it on the page. Look yourself first. ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true } }))),
+    r.contact.email && r.contact.checked === false && !later && h('p', { class: 'warn' }, r.contact.from ? 'The AI named this address, but this app could not see it on the page. Look yourself first. ' : 'The mailbox check gave no answer, so this address may not exist. ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true } }))),
     h('div', { class: 'under' }, helper, resume, source, h('span', { class: 'grow' }), saved, count),
     later && h('p', { class: 'warn soft' }, 'It goes out from this computer, so leave it on with Job Finder running. If it is off then, the email goes out when it is back. If that is hours later, it waits here for you.'),
     foot);

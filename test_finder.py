@@ -777,9 +777,13 @@ class Writing(Data):
         got, others = self.contact([(*self.HR, "")], {"*": "any"}, **form)  # their server takes every name
         self.assertEqual((got["email"], others[0]["email"], "nobody can confirm it" in others[0]["note"]), ("careers@acme.test", "rita.hall@acme.test", True))
         self.assertEqual(self.contact([(*self.HR, "")], {"*": "any"}, **form | {"inbox": "info@acme.test"})[0]["email"], "rita.hall@acme.test")
-        for answer in ("no", ""):  # it does not exist, or nobody could say
-            got, others = self.contact([(*self.HR, "")], {"*": answer}, **form)
-            self.assertEqual((got["email"], others), ("careers@acme.test", [{"name": "Rita Hall", "role": "HR Business Partner"}]))
+        rita = {"name": "Rita Hall", "role": "HR Business Partner"}
+        got, others = self.contact([(*self.HR, "")], {"*": "no"}, **form)
+        self.assertEqual((got["email"], others), ("careers@acme.test", [rita]))
+        got, others = self.contact([(*self.HR, "")], {"*": ""}, **form)  # the checks for today are used up: it stays, for the person to decide
+        self.assertEqual((got["email"], others), ("careers@acme.test", [rita | {"email": "rita.hall@acme.test", "note": "Not printed anywhere. It is built like their other addresses.", "checked": False}]))
+        got, others = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "")], {"*": "yes"}, form="first.last@acme.test")  # no check is spent once somebody can be reached for sure
+        self.assertEqual((got["email"], others, self.asked), ("ann@acme.test", [rita], ["ann@acme.test"]))
 
     def test_an_address_that_moved_with_the_company(self):
         got, _ = self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@acme.test": "yes"})
