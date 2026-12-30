@@ -129,7 +129,7 @@ def _get(url: str) -> requests.Response:
 def _addresses_on(html: str) -> list[str]:
     soup = BeautifulSoup(html, "html.parser")
     links = [unquote(a["href"][7:].split("?")[0]) for a in soup.select('a[href^="mailto:" i]')]
-    return [a for a in finder.addresses(" ".join(links) + " " + soup.get_text(" ")) if not re.search(r"\.(png|jpe?g|gif|svg|webp)$", a, re.I)]
+    return [a for a in finder.addresses(f"{' '.join(links)} {soup.get_text(' ')}".lower()) if not re.search(r"\.(png|jpe?g|gif|svg|webp)$", a)]
 
 
 _CLOSED = re.compile(r"(^|\.)(linkedin\.com|zaubacorp\.com|tofler\.in|vakilsearch\.com|falconebiz\.com|indiafilings\.com)$")  # their terms do not let a program read them
@@ -146,7 +146,8 @@ def published(email: str, page: str, seen=()) -> bool:
         html = _get(page).text
     except (requests.RequestException, ValueError):
         return False
-    return email in html.lower() or email in map(str.lower, _addresses_on(html) + emails(BeautifulSoup(html, "html.parser").get_text(" ")))
+    html = html.lower()
+    return email in html or email in _addresses_on(html) + emails(BeautifulSoup(html, "html.parser").get_text(" "))
 
 
 def mailbox(email: str) -> str:
@@ -221,19 +222,26 @@ def logo(site: str) -> str:
 SURE, DESK, LIKELY, INBOX, OPEN = range(5)  # reaches one person, read by people who hire, one person but nobody can confirm it, any other inbox, nothing to use yet
 
 
+def _one_company(a: str, b: str) -> bool:
+    """acme.com and acme.ai, acmelabs.com, mail.acme.com."""
+    short, long = sorted((a.split(".")[0], b.split(".")[0]), key=len)
+    return long.startswith(short) or a.endswith("." + b) or b.endswith("." + a)
+
+
 def _reach(who: dict, email: str, page: str, form: str, site: str, seen, exists) -> tuple[int, dict]:
     """How to reach this person, and how sure that is."""
-    state = exists(email) if email else "no"
-    if state != "no":
-        if published(email, page, seen):
-            return SURE, who | {"email": email, "from": page}
-        if state == "yes":
-            return SURE, who | {"email": email, "note": "This app could not see where it is printed, but the mailbox exists."}
-        return OPEN, who | {"email": email, "from": page, "checked": False}  # perhaps the AI made it up
     form, _, at = form.lower().partition("@")
     at = at if at and any("@" + at in got for _, got in seen) else site  # their mail may have another domain than their website
     name, _, old = email.partition("@")
-    other, why = (f"{name}@{at}", f"Printed as {email}, which does not work any more. This is the same name at {at}.") if email and old.lower() != at else \
+    state = exists(email) if email else "no"
+    if state != "no":
+        away = "" if not at or _one_company(old, at) else f"This address is at {old}, not at {at}."  # perhaps they left
+        if published(email, page, seen):
+            return LIKELY if away else SURE, who | {"email": email, "from": page, "note": away}
+        if state == "yes":
+            return LIKELY if away else SURE, who | {"email": email, "note": f"This app could not see where it is printed, but the mailbox exists. {away}".strip()}
+        return OPEN, who | {"email": email, "from": page, "checked": False}  # perhaps the AI made it up
+    other, why = (f"{name}@{at}", f"Printed as {email}, which does not work any more. This is the same name at {at}.") if email and old != at else \
         (built(form, who["name"], at), "Not printed anywhere. It is built like their other addresses.")
     state = exists(other) if at and other and other != email else "no"
     if state not in ("yes", "any"):
@@ -243,7 +251,7 @@ def _reach(who: dict, email: str, page: str, form: str, site: str, seen, exists)
 
 def find_contact(r: dict, you: dict) -> dict:
     """Changes for this row: who to write to and who else there is, the website and what the company does. The AI searches the web, then this program checks its answer."""
-    have, ai = r["contact"], chosen_ai(you, web=True)
+    have, ai = {k: v.lower() if k in ("email", "bad") else v for k, v in r["contact"].items()}, chosen_ai(you, web=True)
     try:
         a = ask(_research(r), ai, web=True) if ai else {}
     except AiError:
@@ -251,7 +259,7 @@ def find_contact(r: dict, you: dict) -> dict:
             raise
         a, ai = {}, ""  # their own website may still say it
     said = lambda d, k: " ".join(d[k].split()) if isinstance(d.get(k), str) else ""  # noqa: E731
-    email_in = lambda d, k: (finder.addresses(said(d, k)) or [""])[0]  # noqa: E731
+    email_in = lambda d, k: (finder.addresses(said(d, k).lower()) or [""])[0]  # noqa: E731
     try:
         site = r["site"] or domain(said(a, "website"))
     except ValueError:
@@ -263,7 +271,7 @@ def find_contact(r: dict, you: dict) -> dict:
 
     def exists(email: str) -> str:
         nonlocal left  # 25 checks a day are free: no more than three for one company, and none once somebody can be reached for sure
-        at = email.partition("@")[2].lower()
+        at = email.partition("@")[2]
         if email == have.get("bad"):
             return "no"
         if at in takes_all or not left:
@@ -309,7 +317,7 @@ def find_contact(r: dict, you: dict) -> dict:
     inbox = lambda o: {k: v for k, v in o.items() if k not in ("name", "role", "profile")} if shared(o.get("email", "")) else o  # noqa: E731
     others = [inbox(o) for o in others if not o.get("email") or o["email"] != best.get("email")]
     found = {o.get("email") for o in [best, *others]}
-    others += [p for p in r.get("people", []) if p.get("email") and p["email"] not in found]  # from an earlier search
+    others += [p for p in r.get("people", []) if p.get("email") and p["email"].lower() not in found]  # from an earlier search
     return {"contact": best, "people": others, "searched": True, "site": site, **({"about": f"{about}\n\n{r['about']}".strip()} if about and not r.get("searched") else {})}
 
 

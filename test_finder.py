@@ -752,7 +752,7 @@ class Writing(Data):
         said = {"website": "https://acme.test", "people": [{"name": n, "role": role, "email": e, "email_page": "https://x.test/"} for n, role, e in people]} | more
         printed = " ".join(p["email"] for p in said["people"] if "made.up" not in p["email"]) + " " + said.get("inbox", "") + " jane@mail.test"
         self.patch(outreach, "chosen_ai", lambda you, web=False: "claude")
-        self.patch(outreach, "ask", lambda *a, **kw: said | {"seen": [("acme", printed)]})
+        self.patch(outreach, "ask", lambda *a, **kw: said | {"seen": [("acme", printed.lower())]})
         self.asked = []
         self.patch(outreach, "mailbox", lambda email: self.asked.append(email) or exists.get(email, exists.get("*", "no")))
         self.web({})
@@ -785,9 +785,23 @@ class Writing(Data):
         got, _ = self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@acme.test": "yes"})
         self.assertEqual((got["email"], self.asked), ("annroe@acme.test", ["annroe@old.test", "annroe@acme.test"]))
         self.assertIn("Printed as annroe@old.test", got["note"])
-        self.assertEqual(self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@old.test": "yes"})[0]["email"], "annroe@old.test")
+        still = self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@old.test": "yes"})[0]
+        self.assertEqual((still["email"], still["note"]), ("annroe@old.test", "This address is at old.test, not at acme.test."))
         self.assertEqual(self.contact([(*self.HR, "")], {"rita@mail.test": "yes"}, form="first@mail.test")[0]["email"], "rita@mail.test")  # their mail has another domain than their website
         self.assertEqual(self.contact([(*self.HR, "")], {"rita@evil.test": "yes"}, form="first@evil.test")[0].get("email"), None)  # but only one that the search has seen
+
+    def test_someone_who_may_have_left(self):
+        got, others = self.contact([(*self.BOSS, "ann@old.test")], {"*": "yes"}, inbox="careers@acme.test")
+        self.assertEqual((got["email"], others[0]["email"]), ("careers@acme.test", "ann@old.test"))
+        for near in ("ann@acme.example", "ann@acmelabs.test", "ann@mail.acme.test"):
+            self.assertNotIn("note", self.contact([(*self.BOSS, near)], {"*": "yes"}, inbox="careers@acme.test")[0], near)
+
+    def test_capital_letters_make_no_other_address(self):
+        got, others = self.contact([(*self.BOSS, "Ann@Acme.test"), (*self.HR, "Rita@Acme.test")], {"*": "yes"}, {"name": "Ann Roe", "bad": "ANN@acme.test"}, inbox="Jobs@acme.test")
+        self.assertEqual((got["email"], [p.get("email") for p in others]), ("rita@acme.test", ["jobs@acme.test", None]))
+        r = pipeline.new(company="Acme", contact={"email": "Jobs@Acme.test"}, people=[{"email": "RITA@acme.test"}])
+        again = outreach.find_contact(r, ME)
+        self.assertEqual(sorted(p["email"] for p in [again["contact"], *again["people"]] if p.get("email")), ["ann@acme.test", "jobs@acme.test", "rita@acme.test"])
 
     def test_an_address_the_ai_named_without_a_page(self):
         for answer, want in (("yes", ("made.up@acme.test", True)), ("any", ("made.up@acme.test", False)), ("no", (None, None))):
