@@ -188,7 +188,8 @@ function contactCard(r) {
   const c = r.contact, { searcher } = S.setup, people = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${r.company} ${c.name || 'founder'}`)}`;
   const looks = searcher || r.site;
   return card(h('span', null, 'Who to write to'),
-    c.name || c.profile ? h('p', { class: 'long' }, [c.name, c.role].filter(Boolean).join(', '), c.profile && [' ', outside(c.profile, 'Profile', icon('out', 12))]) : h('p', { class: 'long' }, c.bad ? `The email to ${c.bad} came back. That address does not work.` : 'Nobody yet. With a name and an address you can write to them directly.'),
+    (c.name || c.profile) && h('p', { class: 'long' }, [c.name, c.role].filter(Boolean).join(', '), c.profile && [' ', outside(c.profile, 'Profile', icon('out', 12))]),
+    c.bad ? h('p', { class: 'long' }, `The email to ${c.bad} came back. That address does not work.`) : !(c.name || c.profile) && h('p', { class: 'long' }, 'Nobody yet. With a name and an address you can write to them directly.'),
     h('div', { class: 'actions' }, looks && !(r.searched && !c.bad) && button('plain', searcher ? c.name ? 'Find the address' : 'Find someone' : `Look on ${r.site}`, () => { research(r.id); }, { title: searcher ? `${searcher} searches the web, about a minute. Only an address that is printed on a page is used.` : null }),
       onLinkedIn(r) && button('plain', 'Write on LinkedIn', () => redraw(r.id, { write: true })), button(looks || onLinkedIn(r) ? 'ghost' : 'plain', c.name ? 'Edit' : 'Add someone you know', () => editContact(r)), !onLinkedIn(r) && h('a', { class: 'ghost', href: people, target: '_blank', rel: 'noopener noreferrer' }, 'Look on LinkedIn', icon('out', 12))),
     r.searched && !c.email && h('p', { class: 'soft small' }, 'Already searched: no address is printed anywhere we looked.'));
