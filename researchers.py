@@ -186,6 +186,8 @@ def find(topic: str, years: int = 2, people: int = 20, key: str = "", cache: dic
         for a in w["authors"]:
             if a["name"] in found and (p := person.get(a["id"])) and not p["email"]:
                 p["email"], p["email_from"] = found[a["name"]], {"title": w["title"], "url": w["url"]}
+                if a["where"]:  # name, workplace and address from one paper: another paper can be by someone with the same name
+                    p["where"], p["country"] = a["where"], a["country"]
 
     for w in works:
         names = [a["name"] for a in w["authors"]]

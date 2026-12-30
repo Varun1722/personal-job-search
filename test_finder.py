@@ -329,14 +329,14 @@ class Researchers(unittest.TestCase):
         self.assertEqual(researchers.from_pmc(xml, ["Sam Poe", "Tom Roe"]), {1: "q4@x.edu"})
 
     def test_find(self):
-        def author(name, i, lines=()):
-            return {"author": {"id": i, "display_name": name}, "raw_author_name": name, "institutions": [{"display_name": "X University", "country_code": "IN"}],
+        def author(name, i, lines=(), where="X University"):
+            return {"author": {"id": i, "display_name": name}, "raw_author_name": name, "institutions": [{"display_name": where, "country_code": "IN"}],
                     "raw_affiliation_strings": list(lines)}
         work = lambda n, title, link, *authors: {"id": n, "title": title, "publication_date": "2026-01-02", "authorships": list(authors),  # noqa: E731
                                                  "locations": [{"landing_page_url": link}], "ids": {}}
         found = {"results": [work("1", "One", "http://arxiv.org/abs/2601.00001", author("Doe, Jane", "a1"), author("Raj Rao", "a2")),
                              work("2", "Two", "https://doi.org/2", author("Bo Kim", None), author("Ann Lee", None, ["X University. ann.lee@x.in"])),
-                             work("3", "Three", "http://arxiv.org/abs/2601.00003", author("Jane Mary Doe", "a1"), author("Raj Rao", "a2")),
+                             work("3", "Three", "http://arxiv.org/abs/2601.00003", author("Jane Mary Doe", "a1", where="Y University"), author("Raj Rao", "a2")),
                              work("4", "ONE", "https://doi.org/4", author("Jane Doe", "a1"), author("Raj Rao", "a2")),
                              work("5", "Four", "https://doi.org/5", author("Big Model Team", "a9"))]}
 
@@ -351,7 +351,8 @@ class Researchers(unittest.TestCase):
             researchers.find("inference", cache=cache)
             self.assertEqual(asked.call_count, 4)  # that paper is remembered
         self.assertEqual([(p["name"], p["email"]) for p in people], [("Jane Doe", "jmdoe@x.in"), ("Raj Rao", "rrao@x.in"), ("Ann Lee", "ann.lee@x.in"), ("Bo Kim", "")])
-        self.assertEqual((people[0]["where"], [x["title"] for x in people[0]["papers"]], people[2]["email_from"]["url"]), ("X University", ["One", "Three"], "https://doi.org/2"))
+        self.assertEqual((people[0]["email_from"]["title"], people[0]["where"]), ("Three", "Y University"))
+        self.assertEqual(([x["title"] for x in people[0]["papers"]], people[2]["email_from"]["url"]), (["One", "Three"], "https://doi.org/2"))
 
     def test_free_searches_used_up(self):
         with mock.patch.object(researchers.requests, "get", return_value=mock.Mock(status_code=429)):
