@@ -35,7 +35,7 @@ function drawSide() {
   if (looks === drawn) return;  // so that the keyboard focus is not lost for nothing
   drawn = looks;
   const today = S.rows.filter((r) => r.next.text === 'Ready to send'), scheduled = S.rows.filter((r) => r.later).sort((a, b) => a.later.on.localeCompare(b.later.on));
-  const prepares = !run.active && setup.writer && left > 0 && (setup.you.one_line || setup.you.proudest) && (today.some((r) => !r.written) || (ready < left && S.rows.some((r) => ['new', 'apply'].includes(r.group))));
+  const prepares = !run.active && setup.writer && left > 0 && (setup.you.one_line || setup.you.proudest) && (today.some((r) => !r.written || (setup.searcher && r.shared && !r.searched)) || (ready < left && S.rows.some((r) => ['new', 'apply'].includes(r.group))));
   $('#side').replaceChildren(
     h('div', { class: 'brand' }, logo(), h('span', null, 'Job Finder'), iconButton('side', 'Make the sidebar smaller or larger', () => { localStorage.slim = document.body.classList.toggle('slim') ? '1' : ''; })),
     h('nav', { class: 'nav', 'aria-label': 'Pages' }, Object.entries(PAGES).map(([name, [, shape, label]]) =>

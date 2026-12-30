@@ -50,7 +50,9 @@ Do you already have a list of applications in Notion? Connect it in Settings and
 ### Writing to companies
 
 - If Claude Code or Codex is installed on your computer and you are signed in, it finds out who to write to and writes the email. That uses the plan you already have. Antigravity can write too, but not search. With none of them you get a plain draft from your own facts, and a prompt to paste into the AI app you use.
-- An email address is used only when it is printed on a web page. The entry links to that page. The app never guesses an address.
+- It looks for someone in HR, a founder or the CTO, and for that person's own address. An inbox like contact@ is the last resort. It goes through the company's privacy policy and team pages, hiring posts, press releases, research papers and the company register, and takes one or two minutes for each company.
+- The entry says where an address is printed. When no page prints it, the app builds it like the company's other addresses and has the mailbox checked before you write. Some mail servers accept every name. Then the entry says that nobody can confirm the address, and you decide.
+- Click the name in an email to write to someone else at the same company.
 - **Nothing is sent until you press Send or Schedule.** Without Gmail connected, your email opens in Gmail and you send it there.
 - With Gmail connected, you send from the page, and answers show up in your pipeline by themselves. This needs a personal Gmail account with 2-Step Verification.
 - **Schedule** sends an email later, like in Gmail: tomorrow at 8:00 AM, or at any other time. Gmail does not offer this to other apps, so your computer sends it. It must be on then, with Job Finder running. If it was off, the email goes out when it is back, at most 4 hours late. After that it waits for you. For a time when your computer is off, the same menu opens the email in Gmail, where you can schedule it.
@@ -69,6 +71,7 @@ Your pipeline, facts, resume, keys and results are saved in the `data` folder on
 
 - The job sites see only your job titles and places, and [OpenAlex](https://openalex.org) sees only your research topic.
 - The AI on your computer gets your facts and the job ad when it writes. When it searches the web, it gets no facts about you. In both cases it cannot open your files.
+- [Truelist](https://truelist.io/docs/api) checks whether a mailbox exists. It sees the address you want to write to, and nothing about you. It says that it does not store or sell these addresses. The check sends no email, and 25 a day are free.
 - Gmail is connected with an [app password](https://support.google.com/accounts/answer/185833), not your real one. It is saved in `data` as plain text. You can delete it in your Google account at any time.
 - The small company logos come from each company's own website.
 

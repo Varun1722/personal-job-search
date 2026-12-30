@@ -19,7 +19,7 @@ GROUPS = {"Found": "new", "To apply": "apply", "Applied": "waiting", "Contacted"
 FOLLOW_UPS = (4, 8)  # days to wait before the first and the second follow-up; there is no third
 LONGEST = {"company": 200, "role": 300, "url": 2000, "site": 300, "location": 300, "pay": 200, "experience": 100, "source": 100, "about": 3000,
            "hints": 1000, "notes": 10_000}
-CONTACT = ("name", "role", "email", "profile", "from")
+CONTACT = ("name", "role", "email", "profile", "from", "note")
 HEAVY = ("about", "sent", "log", "draft", "reply", "seen", "notes")  # only sent to the page for the row that is open
 
 
@@ -53,6 +53,41 @@ def _keys(r: dict) -> set[str]:
     if r.get("paper"):
         return {(r["contact"].get("email") or r["contact"].get("bad") or r["id"]).lower()}
     return finder.keys(r["company"], r["role"], r["url"]) | (set() if r["role"] else {finder.plain(r["company"])})
+
+
+# ---------------- people and their addresses ----------------
+
+_HIRING = r"careers?|jobs?|hr|hiring|hire|talents?|recruit\w*|people|join(us)?|resumes?|cvs?|apply|applications?|work(withus)?"
+_DESK = re.compile(rf"(tech|campus)?({_HIRING}|contact(us)?|info|hello|hi|hey|e?mail|team|office|admin|support|help|care|services?|customer|sales|business|enquir\w+|inquir\w+|quer(y|ies)|connect"
+                   r"|reach(us)?|ask|general|media|press|pr|marketing|partners?|investors?|privacy|grievance|dpo|legal|compliance|security|billing|accounts?|finance|feedback|community|social"
+                   r"|operations|ops|no)(team|desk|acquisition|ops|support|care|services?|connect|office|india|global|reply)?|in|us|uk|india|global|acquisition|reply|it|tech|engineering|campus")
+
+
+def shared(email: str) -> bool:
+    """Whether this is an inbox of the company, like careers@ or contact.in@, and not the one of a person."""
+    parts = [p for p in re.split(r"[._+\-\d]+", email.partition("@")[0].lower()) if p]
+    return bool(parts) and all(_DESK.fullmatch(p) for p in parts)
+
+
+def hiring(email: str) -> bool:
+    """Whether the people who hire read this inbox."""
+    return shared(email) and bool(re.search(_HIRING, email.partition("@")[0].lower()))
+
+
+_NOT_A_NAME = re.compile(r"^(hr|the|team|talent|careers?|jobs?|hiring|recruit\w*|people|founders?|hello|info|contact)$", re.I)
+
+
+def first_name(name: str) -> str:
+    """"Dr. Jane Doe" -> "Jane". A team has no first name."""
+    parts = [w for w in re.split(r"[\s,]+", name) if w and not re.fullmatch(r"(dr|prof|mr|ms|mrs)\.?", w, re.I)]
+    return parts[0] if parts and not any(_NOT_A_NAME.match(w) for w in parts[:2]) else ""
+
+
+def _greet(draft: dict, was: dict, now: dict) -> dict:
+    """A written email greets the person it goes to now."""
+    if any(was.get(k) == now.get(k) for k in ("name", "email")):
+        return draft
+    return draft | {"body": re.sub(r"^(Hi|Hello|Hey|Dear)\b[^,\n]{0,60},", lambda m: f"{m[1]} {first_name(now.get('name', '')) or 'there'},", draft["body"])}
 
 
 # ---------------- what comes in ----------------
@@ -137,6 +172,15 @@ def domain(link: str) -> str:
     return host
 
 
+def _person(given: dict) -> dict:
+    c = {f: " ".join(str(given.get(f) or "").split())[:500] for f in CONTACT}
+    if c["email"] and finder.addresses(c["email"]) != [c["email"]]:
+        raise ValueError(f"“{c['email']}” is not an email address.")
+    if c["profile"] and not c["profile"].startswith(("http://", "https://")):
+        c["profile"] = "https://" + c["profile"]
+    return {f: x for f, x in c.items() if x} | ({"checked": given.get("checked") is not False} if c["email"] else {})
+
+
 def clean(changes: dict) -> dict:
     """Checked changes. Raises ValueError with a message for the page."""
     out = {}
@@ -152,12 +196,9 @@ def clean(changes: dict) -> dict:
                 raise ValueError(f"Unknown stage: {v}. Use one of these: {', '.join(STAGES)}.")
             out[k] = v
         elif k == "contact":
-            c = {f: " ".join(str(v.get(f) or "").split())[:500] for f in CONTACT}
-            if c["email"] and finder.addresses(c["email"]) != [c["email"]]:
-                raise ValueError(f"“{c['email']}” is not an email address.")
-            if c["profile"] and not c["profile"].startswith(("http://", "https://")):
-                c["profile"] = "https://" + c["profile"]
-            out[k] = {f: x for f, x in c.items() if x} | ({"checked": v.get("checked") is not False} if c["email"] else {})
+            out[k] = _person(v)
+        elif k == "people":  # who else there is to write to
+            out[k] = [p for x in (v or [])[:8] if (p := _person(x))]
         elif k == "draft":
             out[k] = v and {"subject": " ".join(str(v.get("subject") or "").split())[:300], "body": str(v.get("body") or "").strip()[:20_000]}
         elif k == "remind":
@@ -170,7 +211,7 @@ def clean(changes: dict) -> dict:
         elif k in ("unread", "skip", "searched"):
             out[k] = bool(v)
         else:
-            raise ValueError(f"Unknown field: {k}. Use: {', '.join([*LONGEST, 'stage', 'contact', 'draft', 'remind', 'unread', 'skip'])}.")
+            raise ValueError(f"Unknown field: {k}. Use: {', '.join([*LONGEST, 'stage', 'contact', 'people', 'draft', 'remind', 'unread', 'skip'])}.")
     return out
 
 
@@ -182,6 +223,8 @@ def update(ids: list[str], changes: dict) -> None:
             raise ValueError("This email is scheduled. Take it off the schedule first.")
         for r in picked:
             _move(r, changes)
+            if r["draft"] and "contact" in changes:
+                r["draft"] = _greet(r["draft"], r["contact"], changes["contact"])
             r |= changes | {"updated": stamp()}
 
 
@@ -241,6 +284,7 @@ def take_answers(messages: list[dict]) -> int:
             who, now = r["contact"].get("name") or m["from"], stamp()
             if m["kind"] == "bounce":
                 bad = r["contact"].pop("email", "")
+                r["contact"].pop("note", None)
                 r["contact"] |= {"bad": bad}
                 r["sent"] = r["sent"][:-1]
                 if r["stage"] == "Contacted" and not r["sent"]:
@@ -382,7 +426,7 @@ def view(q: dict, you: dict) -> dict:
         kind, text, due = next_step(r, today, you["follow_ups"])
         if kind == "send" and (r["contact"]["email"].lower() in wrote):
             kind, text = "apply", "Already wrote to them"
-        out.append(r | {"fit": fit(r, q, cfg, today)[0], "next": {"kind": kind, "text": text}, "due": due, "written": bool(r["draft"])})
+        out.append(r | {"fit": fit(r, q, cfg, today)[0], "next": {"kind": kind, "text": text}, "due": due, "written": bool(r["draft"]), "shared": shared(r["contact"].get("email", ""))})
         first, applied = r["sent"][0] if r["sent"] else r.get("later") or {}, (r.get("applied") or "").startswith(day)
         sent += applied or first.get("at", "").startswith(day)
         planned += not r["sent"] and first.get("made", "").startswith(day)

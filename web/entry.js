@@ -8,6 +8,9 @@ const button = (kind, label, onclick, props) => h('button', { type: 'button', cl
 const nameOf = (r) => r.contact.name || r.contact.email || 'them';
 const onLinkedIn = (r) => /^https?:\/\/([\w-]+\.)?linkedin\.com\//.test(r.contact.profile);
 const reachable = (r) => r.contact.email || onLinkedIn(r);
+const others = (r) => (r.people ?? []).filter((p) => reachable({ contact: p }));  // who else there is to write to
+const known = (p) => [p.role, p.name && (p.email || 'On LinkedIn')].filter(Boolean).join(' · ') || 'Shared inbox';
+const writeTo = attempt((r, p) => change(r.id, { contact: p, people: [...r.people.filter((x) => x !== p), r.contact] }));
 const GAP = /\[[A-Za-z][^\]\n]{2,}\](?!\()/;  // a part of a draft that only you can write
 
 export function drawEntry(r, { write } = {}) {
@@ -167,12 +170,19 @@ function mailCard(r) {
   }) }, icon('spark', 13), `Write with ${setup.writer}`)
     : h('button', { type: 'button', title: 'Paste it into the AI app you use, then paste its answer here', onclick: attempt(async () => copy((await api('prompt?id=' + r.id)).prompt)) }, icon('spark', 13), 'Copy a prompt for your AI');
 
-  const from = r.contact.from, source = !r.contact.email ? null : /^https?:/.test(from) && URL.canParse(from) ? outside(from, `Printed on ${new URL(from).hostname.replace('www.', '')}`, icon('out', 11)) : from ? `From ${from}` : null;
+  // Who it goes to, how sure the address is, and who else there is.
+  const first = !later && !n, look = first && setup.searcher && !r.paper && (() => { research(r.id); });
+  const choices = first ? [...others(r).map((p) => ({ label: p.name || p.email, below: known(p), act: () => writeTo(r, p) })), look && { label: 'Search for someone else', act: look }].filter(Boolean) : [];
+  const face = [h('span', { class: 'face', 'aria-hidden': 'true' }, initial(nameOf(r))), h('span', { class: 'cut' }, nameOf(r))];
+  const to = choices.length ? h('button', { type: 'button', class: 'to', title: 'Write to someone else there', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, choices) }, face, icon('down', 11)) : h('span', { class: 'to' }, face);
+  const about = [r.contact.role, how !== 'linkedin' && r.contact.note, r.shared && (r.contact.name ? `This inbox is shared, so it may not reach ${r.contact.name}.` : 'This inbox is shared.')].filter(Boolean);
+  const from = r.contact.from, source = !r.contact.email ? null : /^https?:/.test(from) && URL.canParse(from) ? outside(from, `${r.contact.checked === false ? 'Said to be' : 'Printed'} on ${new URL(from).hostname.replace('www.', '')}`, icon('out', 11)) : from ? `From ${from}` : null;
   return h('section', { class: 'card mail', 'aria-label': 'Message' },
     h('header', null, h('b', { class: 'at' }, later ? [icon('clock', 14), `Goes out ${moment(later.on)}`] : how === 'linkedin' ? 'LinkedIn message' : n ? `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
     r.missed && h('p', { class: 'warn' }, r.missed),
     h('div', { class: 'line' }, h('span', null, 'From'), setup.gmail && how === 'gmail' ? h('span', { class: 'cut' }, setup.gmail) : how === 'linkedin' ? 'Your LinkedIn' : h('span', null, 'Your own mailbox. ', h('a', { class: 'link', href: '/?page=settings', 'data-go': 'settings' }, 'Connect Gmail'), ' to send or schedule from here')),
-    h('div', { class: 'line' }, h('span', null, 'To'), h('div', { class: 'address grow' }, h('span', { class: 'to' }, h('span', { class: 'face', 'aria-hidden': 'true' }, initial(nameOf(r))), h('span', { class: 'cut' }, nameOf(r))), h('span', { class: 'soft small' }, r.contact.name && r.contact.email)), !later && button('link small', 'Edit', () => editContact(r))),
+    h('div', { class: 'line' }, h('span', null, 'To'), h('div', { class: 'address grow' }, to, h('span', { class: 'soft small' }, r.contact.name && r.contact.email),
+      about.length > 0 && h('p', { class: 'soft' }, about.join(' · '), r.shared && look && !r.searched && [' ', h('button', { type: 'button', onclick: look }, 'Find a direct address')])), !later && button('link small', 'Edit', () => editContact(r))),
     how !== 'linkedin' && h('div', { class: 'line' }, h('label', { htmlFor: 'subject' }, 'Subject'), subject),
     body,
     r.wrote_before && !n && !later && h('p', { class: 'warn' }, `${r.wrote_before.planned ? 'An email to this address goes out' : 'You already wrote to this address'} on ${day(r.wrote_before.at)}, about ${[r.wrote_before.role, r.wrote_before.company].filter(Boolean).join(' at ')}. `, button(null, 'Open it', () => open(r.wrote_before.id))),
@@ -190,22 +200,23 @@ function contactCard(r) {
   return card(h('span', null, 'Who to write to'),
     (c.name || c.profile) && h('p', { class: 'long' }, [c.name, c.role].filter(Boolean).join(', '), c.profile && [' ', outside(c.profile, 'Profile', icon('out', 12))]),
     c.bad ? h('p', { class: 'long' }, `The email to ${c.bad} came back. That address does not work.`) : !(c.name || c.profile) && h('p', { class: 'long' }, 'Nobody yet. With a name and an address you can write to them directly.'),
-    h('div', { class: 'actions' }, looks && !(r.searched && !c.bad) && button('plain', searcher ? c.name ? 'Find the address' : 'Find someone' : `Look on ${r.site}`, () => { research(r.id); }, { title: searcher ? `${searcher} searches the web, about a minute. Only an address that is printed on a page is used.` : null }),
+    others(r).map((p) => h('div', { class: 'row other' }, h('span', { class: 'two grow' }, p.name || p.email, h('small', null, known(p))), button('plain', 'Write', () => writeTo(r, p), { 'aria-label': `Write to ${p.name || p.email}` }))),
+    h('div', { class: 'actions' }, looks && button(r.searched ? 'ghost' : 'plain', r.searched ? 'Search again' : searcher ? c.name ? 'Find the address' : 'Find someone' : `Look on ${r.site}`, () => { research(r.id); }, { title: searcher ? `${searcher} looks for the address of someone in HR or a founder. This takes about two minutes.` : null }),
       onLinkedIn(r) && button('plain', 'Write on LinkedIn', () => redraw(r.id, { write: true })), button(looks || onLinkedIn(r) ? 'ghost' : 'plain', c.name ? 'Edit' : 'Add someone you know', () => editContact(r)), !onLinkedIn(r) && h('a', { class: 'ghost', href: people, target: '_blank', rel: 'noopener noreferrer' }, 'Look on LinkedIn', icon('out', 12))),
-    r.searched && !c.email && h('p', { class: 'soft small' }, 'Already searched: no address is printed anywhere we looked.'));
+    r.searched && !c.bad && !others(r).some((p) => p.email) && h('p', { class: 'soft small' }, 'Already searched: nobody there has an address that we could find or confirm.'));
 }
 const editContact = (r) => dialog({ title: 'Who to write to', hint: 'Only use an address they give out themselves.', fields: [h('div', { class: 'pair' }, field('Name', 'name', { value: r.contact.name ?? '' }), field('What they do', 'role', { value: r.contact.role ?? '', placeholder: 'Founder' })),
   field('Email', 'email', { type: 'email', value: r.contact.email ?? '' }), field('LinkedIn or other profile', 'profile', { value: r.contact.profile ?? '', placeholder: 'https://' })],
 async save(given) {
   const same = given.email === (r.contact.email ?? '');
-  await change(r.id, { contact: { ...given, from: same ? r.contact.from : 'you', checked: same ? r.contact.checked : true } });
+  await change(r.id, { contact: { ...given, from: same ? r.contact.from : 'you', note: same ? r.contact.note : '', checked: same ? r.contact.checked : true } });
 } });
 
 // ---------------- the rest ----------------
 
 function jobCard(r) {
   const facts = [['Place', r.location], ['Pay', r.pay], ['Experience', r.experience && `${r.experience} years`], ['Posted', r.posted && day(r.posted, true)], ['Found on', r.source], ['Check', r.hints], ['Applied', r.applied && day(r.applied, true)],
-    ['Contact', r.contact.email && [r.contact.name, r.contact.role].filter(Boolean).join(', ')], ['Paper', r.paper && outside(r.paper.url, r.paper.title)]].filter(([, v]) => v);
+    ['Paper', r.paper && outside(r.paper.url, r.paper.title)]].filter(([, v]) => v);
   const about = r.about && h('p', { class: 'long short' }, r.about);
   return (facts.length || about || r.same_company.length) ? card(r.paper ? 'The person' : r.role ? 'The job' : 'The company', h('dl', { class: 'facts' }, facts.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
     about, about && r.about.length > 330 && button('link small', 'Show all', (e) => { e.target.textContent = about.classList.toggle('short') ? 'Show all' : 'Show less'; }),

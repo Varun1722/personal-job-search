@@ -421,6 +421,22 @@ class Applications(Data):
         self.assertEqual((pipeline.take_answers([reply]), pipeline.take_answers([reply])), (1, 0))  # the inbox is read again and again
         self.assertEqual((self.now(id)["stage"], self.now(id)["reply"]["text"], self.step(id, 30)[1]), ("Replied", "Yes", "Answer them"))
 
+    def test_a_shared_inbox(self):
+        desks = "contact info careers jobs hr hr.india hr-team hrconnect hr2 talent.acquisition recruitment contactus joinus hello team support customer.care helpdesk no-reply noreply enquiries techhiring people it.support".split()
+        persons = "roeann ann.roe jobin priya.hr hr.priya prit usha dev kd hrithik careena supportha founders ceo".split()
+        self.assertEqual(([w for w in desks if not pipeline.shared(w + "@acme.test")], [w for w in persons if pipeline.shared(w + "@acme.test")]), ([], []))
+        self.assertEqual([pipeline.hiring(w + "@workday.test") for w in ("careers", "hr.india", "contact", "ann.roe")], [True, True, False, False])
+        self.assertEqual([r["shared"] for r in (self.row(contact={}), self.row(company="B", contact={"email": "hr@b.test"})) and self.view()["rows"]], [False, True])
+
+    def test_an_email_greets_the_person_it_goes_to(self):
+        id, greeting = self.row(draft={"subject": "Hello", "body": "Hi Ann,\n\nI like Acme."}), lambda: self.now(id)["draft"]["body"].split("\n")[0]
+        pipeline.update([id], {"contact": self.now(id)["contact"] | {"name": "Roe Ann"}})
+        self.assertEqual(greeting(), "Hi Ann,")  # only the name was corrected, and you may have chosen the greeting yourself
+        pipeline.update([id], {"contact": {"name": "Dr. Rita Hall", "email": "rita@acme.test"}, "people": [{"name": "Ann Roe", "email": "ann@acme.test"}, {}]})
+        self.assertEqual((greeting(), self.now(id)["people"]), ("Hi Rita,", [{"name": "Ann Roe", "email": "ann@acme.test", "checked": True}]))
+        pipeline.update([id], {"contact": {"email": "careers@acme.test"}})
+        self.assertEqual((greeting(), self.now(id)["draft"]["body"].split("\n")[2]), ("Hi there,", "I like Acme."))
+
     def test_an_address_that_does_not_work(self):
         id = self.row()
         pipeline.record_sent(id, "Hello", "First", "gmail", "<sent1>")
@@ -697,6 +713,123 @@ class Writing(Data):
         self.patch(outreach, "_get", get)
         self.patch(outreach.time, "sleep", lambda seconds: None)
 
+    def test_an_address_counts_when_the_search_came_upon_it_by_itself(self):
+        line = lambda kind, **part: json.dumps({"type": kind, "message": {"content": [part]}})  # noqa: E731
+        said = {"people": [], "website": "https://acme.test"}
+        out = "\n".join([line("assistant", type="tool_use", id="1", input={"query": "Acme hiring"}), line("user", type="tool_result", tool_use_id="1", content="Mail your CV to Jo@acme.test. \nNot joann@acme.test"),
+                         line("assistant", type="tool_use", id="2", input={"query": '"max@acme.test"'}), line("user", type="tool_result", tool_use_id="2", content=[{"type": "text", "text": 'Results for "max@acme.test": none'}]),
+                         "not a message", json.dumps({"type": "result", "result": f"Here it is: {json.dumps(said)}"})])
+        self.patch(outreach.shutil, "which", lambda command: command)
+        with mock.patch.object(outreach.subprocess, "run", return_value=mock.Mock(stdout=out, stderr="")):
+            got = outreach.ask("Hi", "claude", web=True)
+        self.web({})
+        self.assertEqual(got["website"], said["website"])
+        printed = lambda name: outreach.published(f"{name}@acme.test", "https://acme.test/", got["seen"])  # noqa: E731
+        self.assertEqual([printed(n) for n in ("jo", "max", "ann", "joann")], [True, False, False, True])  # it asked for max itself, and ann is only the end of joann
+        self.web({"https://papers.test/1": "Second author: Lee. {max, a.roe}@acme.test"})  # as research papers print them
+        self.assertEqual([outreach.published(f"{n}@acme.test", "https://papers.test/1") for n in ("a.roe", "max", "roe", "lee")], [True, True, False, False])
+        self.assertTrue(outreach.published("a.roe@acme.test", "", [("acme paper", "{max, a.roe}@acme.test")]))
+        self.web({"https://www.linkedin.com/posts/1": "max@acme.test", "https://acme.test/": "max@acme.test"})
+        self.assertEqual([outreach.published("max@acme.test", page, got["seen"]) for page in ("https://www.linkedin.com/posts/1", "https://acme.test/", "")], [False, True, False])
+
+    def test_addresses_are_built_like_the_others(self):
+        for form, name, want in (("first.last", "Zoë Quinn", "zoe.quinn"), ("{first}{last}", "Dr. Ann Roe", "annroe"), ("flast", "Conan O'Brien", "cobrien"), ("firstname.l", "Ann Mary Roe", "ann.r"), ("first", "Cher", "cher"),
+                                 ("first.last", "Cher", ""), ("as they like", "Ann Roe", ""), ("", "Ann Roe", ""), ("first.last", "王小明", "")):
+            self.assertEqual(outreach.built(form, name, "acme.test"), want and want + "@acme.test", (form, name))
+
+    def test_whether_a_mailbox_exists(self):
+        says = lambda **answer: mock.patch.object(requests, "get", return_value=mock.Mock(json=lambda: answer))  # noqa: E731
+        for answer, want in (({"email_state": "ok", "email_sub_state": "email_ok"}, "yes"), ({"email_state": "email_invalid", "email_sub_state": "failed_no_mailbox"}, "no"),
+                             ({"email_state": "risky", "email_sub_state": "accept_all"}, "any"), ({"email_state": "email_invalid", "email_sub_state": "failed_mx_check"}, "no"),
+                             ({"email_state": "email_invalid", "email_sub_state": "failed_smtp_check"}, ""), ({"email_state": "unknown"}, ""), ({"error_code": "free_limit_reached"}, "")):
+            with says(**answer):
+                self.assertEqual(outreach.mailbox("ann@acme.test"), want, answer)
+        with mock.patch.object(requests, "get", side_effect=requests.ConnectionError):
+            self.assertEqual(outreach.mailbox("ann@acme.test"), "")
+
+    def contact(self, people, exists, contact=None, **more):
+        """Who `find_contact` picks at acme.test, when the search prints these addresses and these mailboxes exist."""
+        said = {"website": "https://acme.test", "people": [{"name": n, "role": role, "email": e, "email_page": "https://x.test/"} for n, role, e in people]} | more
+        printed = " ".join(p["email"] for p in said["people"] if "made.up" not in p["email"]) + " " + said.get("inbox", "") + " jane@mail.test"
+        self.patch(outreach, "chosen_ai", lambda you, web=False: "claude")
+        self.patch(outreach, "ask", lambda *a, **kw: said | {"seen": [("acme", printed)]})
+        self.asked = []
+        self.patch(outreach, "mailbox", lambda email: self.asked.append(email) or exists.get(email, exists.get("*", "no")))
+        self.web({})
+        got = pipeline.clean(outreach.find_contact(pipeline.new(company="Acme", contact=contact or {}), ME))
+        return got["contact"], got["people"]
+
+    HR, BOSS = ("Rita Hall", "HR Business Partner"), ("Ann Roe", "Founder")
+
+    def test_an_address_of_their_own_comes_before_a_shared_inbox(self):
+        got, others = self.contact([(*self.HR, ""), (*self.BOSS, "ann@acme.test")], {"ann@acme.test": "yes"}, inbox="careers@acme.test")
+        self.assertEqual((got["name"], got["email"], got["from"], got.get("note")), ("Ann Roe", "ann@acme.test", "https://x.test/", None))
+        self.assertEqual([(p.get("name"), p.get("email")) for p in others], [(None, "careers@acme.test"), ("Rita Hall", None)])
+        self.assertEqual(self.contact([(*self.HR, "")], {}, inbox="privacy@acme.test")[0].get("email"), None)
+        got, _ = self.contact([(*self.BOSS, "hr@acme.test")], {})  # an inbox is not hers, whoever named it
+        self.assertEqual((got["name"], got["email"], pipeline.shared(got["email"]), self.asked), ("Ann Roe", "hr@acme.test", True, []))
+
+    def test_an_address_that_nobody_prints_needs_a_mailbox(self):
+        form = {"form": "first.last@acme.test", "inbox": "careers@acme.test"}
+        got, _ = self.contact([(*self.HR, "")], {"rita.hall@acme.test": "yes"}, **form)
+        self.assertEqual((got["email"], got["checked"], got.get("from")), ("rita.hall@acme.test", True, None))
+        self.assertIn("Not printed anywhere. It is built like their other addresses. The mailbox exists.", got["note"])
+        got, others = self.contact([(*self.HR, "")], {"*": "any"}, **form)  # their server takes every name
+        self.assertEqual((got["email"], others[0]["email"], "nobody can confirm it" in others[0]["note"]), ("careers@acme.test", "rita.hall@acme.test", True))
+        self.assertEqual(self.contact([(*self.HR, "")], {"*": "any"}, **form | {"inbox": "info@acme.test"})[0]["email"], "rita.hall@acme.test")
+        for answer in ("no", ""):  # it does not exist, or nobody could say
+            got, others = self.contact([(*self.HR, "")], {"*": answer}, **form)
+            self.assertEqual((got["email"], others), ("careers@acme.test", [{"name": "Rita Hall", "role": "HR Business Partner"}]))
+
+    def test_an_address_that_moved_with_the_company(self):
+        got, _ = self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@acme.test": "yes"})
+        self.assertEqual((got["email"], self.asked), ("annroe@acme.test", ["annroe@old.test", "annroe@acme.test"]))
+        self.assertIn("Printed as annroe@old.test", got["note"])
+        self.assertEqual(self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@old.test": "yes"})[0]["email"], "annroe@old.test")
+        self.assertEqual(self.contact([(*self.HR, "")], {"rita@mail.test": "yes"}, form="first@mail.test")[0]["email"], "rita@mail.test")  # their mail has another domain than their website
+        self.assertEqual(self.contact([(*self.HR, "")], {"rita@evil.test": "yes"}, form="first@evil.test")[0].get("email"), None)  # but only one that the search has seen
+
+    def test_an_address_the_ai_named_without_a_page(self):
+        for answer, want in (("yes", ("made.up@acme.test", True)), ("any", ("made.up@acme.test", False)), ("no", (None, None))):
+            got, _ = self.contact([(*self.BOSS, "made.up@acme.test")], {"*": answer})
+            self.assertEqual((got.get("email"), got.get("checked")), want)
+        self.assertEqual(self.contact([(*self.BOSS, "made.up@acme.test")], {"*": "any"}, inbox="info@acme.test")[0]["email"], "info@acme.test")
+
+    def test_the_free_checks_are_not_wasted(self):
+        people = [(f"P{c} Roe", "Engineer", "") for c in "abcde"]
+        self.contact(people, {}, form="first")
+        self.assertEqual(len(self.asked), 3)
+        self.contact(people, {"*": "any"}, form="first")
+        self.assertEqual(len(self.asked), 1)  # one answer holds for all names there
+        _, others = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "rita@acme.test"), ("Max Lee", "CTO", "")], {"*": "yes"}, form="first")
+        self.assertEqual((self.asked, [p.get("email") for p in others]), (["ann@acme.test"], ["rita@acme.test", None]))
+
+    def test_whom_you_already_know_stays(self):
+        ann = {"name": "Roe Ann", "role": "CEO", "profile": "https://www.linkedin.com/in/annroe"}
+        got, _ = self.contact([(*self.BOSS, "ann@acme.test")], {"*": "yes"}, ann)
+        self.assertEqual(got, ann | {"email": "ann@acme.test", "from": "https://x.test/", "checked": True})
+        got, others = self.contact([(*self.HR, "rita@acme.test")], {"*": "yes"}, ann)  # an address never goes with somebody else's name
+        self.assertEqual((got["name"], got["email"], others), ("Rita Hall", "rita@acme.test", [ann]))
+        mine = {"name": "Jo", "email": "jo@acme.test", "checked": True}
+        got, others = self.contact([(*self.HR, "rita@acme.test")], {"*": "yes"}, mine)
+        self.assertEqual((got, others[0]["email"]), (mine, "rita@acme.test"))
+        got, others = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "contact@acme.test")], {"*": "yes"}, {"name": "Ann Roe", "email": "contact@acme.test", "checked": True}, inbox="contact@acme.test")
+        self.assertEqual((got["email"], others), ("ann@acme.test", [{"email": "contact@acme.test", "checked": True}, {"name": "Rita Hall", "role": "HR Business Partner"}]))
+        got, _ = self.contact([(*self.BOSS, "ann@acme.test"), (*self.HR, "rita@acme.test")], {"*": "yes"}, {"name": "Ann Roe", "bad": "ann@acme.test"})
+        self.assertEqual(got["email"], "rita@acme.test")  # the one that came back is not tried again
+
+    def test_a_second_search_adds_to_the_first(self):
+        self.contact([(*self.HR, "rita@acme.test")], {"*": "yes"}, about="Acme makes tools.")
+        r = pipeline.new(company="Acme", contact={"email": "ann@acme.test"}, people=[{"email": "max@acme.test"}, {"email": "rita@acme.test"}, {"name": "Lee Park"}], about="Old text")
+        first, second = outreach.find_contact(r, ME), outreach.find_contact(r | {"searched": True}, ME)
+        self.assertEqual([p["email"] for p in first["people"]], ["rita@acme.test", "max@acme.test"])
+        self.assertEqual((first["about"], second.get("about")), ("Acme makes tools.\n\nOld text", None))
+        asks = lambda **contact: outreach._research(pipeline.new(company="Acme", contact=contact))  # noqa: E731
+        self.assertIn("They can already write to Ann. Find other people.", asks(name="Ann", email="ann@acme.test"))
+        self.assertIn("They know this name already: Ann (CEO). Look for this person first.", asks(name="Ann", role="CEO", email="contact@acme.test"))
+        self.assertIn("The address ann@acme.test does not work.", asks(name="Ann", bad="ann@acme.test"))
+        self.assertNotIn("They ", asks().split("What we know")[1].split("\n")[0])
+
     def test_the_hiring_address_on_their_website(self):
         self.web({"https://acme.test/": '<meta name="description" content="Acme makes tools."><a href="/contact">Contact</a><a href="https://other.test/jobs">Jobs</a>',
                   "https://acme.test/contact": "sales@acme.test info@acme.test careers [at] acme [dot] test jo@partner.test", "https://other.test/jobs": "x@acme.test"})
@@ -707,12 +840,13 @@ class Writing(Data):
             outreach.look("acme.test")
 
     def test_an_address_the_ai_made_up_is_not_trusted(self):
-        said = {"website": "https://acme.test", "name": "Ann Roe", "email": "ann@acme.test", "email_page": "https://acme.test/team"}
+        said = {"website": "https://acme.test", "people": [{"name": "Ann Roe", "email": "ann@acme.test", "email_page": "https://acme.test/team"}]}
         self.patch(outreach, "chosen_ai", lambda you, web=False: "claude")
         self.patch(outreach, "ask", lambda *a, **kw: said)
+        self.patch(outreach, "mailbox", lambda email: "")
         for team, want in (("Ann Roe, founder", ("ann@acme.test", False)), ("Ann Roe: ann@acme.test", ("ann@acme.test", True)), ("Write to hello@acme.test", ("hello@acme.test", True))):
             self.web({"https://acme.test/": '<a href="/team">Team</a>', "https://acme.test/team": team})
-            contact = outreach.find_contact(pipeline.new(company="Acme"), ME)["contact"]
+            contact = pipeline.clean(outreach.find_contact(pipeline.new(company="Acme"), ME))["contact"]
             self.assertEqual((contact["email"], contact["checked"]), want)
 
     def test_pages_on_this_computer_and_network_are_never_read(self):
@@ -738,9 +872,19 @@ class Writing(Data):
         def find(r, me):
             if r["company"] == "Nobody there":
                 raise RuntimeError("Nobody found")
-            return {"contact": {"email": "b@b.test"}}
+            return {"contact": {"email": "b@b.test"}, "searched": True}
         self.prepare(find)
         self.assertEqual([(bool(self.now(i)["draft"]), bool(self.now(i).get("searched"))) for i in ids], [(True, False), (False, True), (True, True), (False, False)])
+
+    def test_a_shared_inbox_is_replaced_before_it_counts_as_ready(self):
+        inbox = {"email": "careers@a.test", "checked": True}
+        ids = [self.row(company=c, contact=inbox | {"email": f"careers@{c.lower()}.test"}, draft={"subject": "Hello", "body": "Hi there,\n\nHi there, again."}) for c in "AB"]
+        find = mock.Mock(side_effect=[{"contact": {"name": "Rita Hall", "email": "rita@a.test"}, "searched": True}, RuntimeError("Nobody found")])
+        self.prepare(find)
+        self.assertEqual([self.now(i)["contact"]["email"] for i in ids], ["rita@a.test", "careers@b.test"])
+        self.assertEqual([self.now(i)["draft"]["body"] for i in ids], ["Hi Rita,\n\nHi there, again.", "Hi there,\n\nHi there, again."])  # what you wrote stays
+        app.do_prepare()
+        self.assertEqual(find.call_count, 2)  # nobody is looked for twice
 
     def test_an_ai_that_does_not_work_stops_the_preparing(self):
         ids = [self.row(company=c, contact={}) for c in "ABC"]

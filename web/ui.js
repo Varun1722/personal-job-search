@@ -91,7 +91,7 @@ export const attempt = (work) => async (...args) => { try { return await work(..
 
 export function menu(button, items, note) {
   const box = h('div', { class: 'menu', popover: 'auto', role: 'menu' }, items.map((i) => i === '-' ? h('hr')
-    : h('button', { type: 'button', role: 'menuitem', onclick() { box.hidePopover(); i.act(); } }, i.dot && h('span', { class: 'dot ' + i.dot }), i.label, i.hint && h('small', null, i.hint), i.on && icon('check', 14))), note && h('p', { onclick(e) { if (e.target.closest('button')) box.hidePopover(); } }, note));
+    : h('button', { type: 'button', role: 'menuitem', onclick() { box.hidePopover(); i.act(); } }, i.dot && h('span', { class: 'dot ' + i.dot }), i.below ? h('span', { class: 'two' }, i.label, h('small', null, i.below)) : i.label, i.hint && h('small', null, i.hint), i.on && icon('check', 14))), note && h('p', { onclick(e) { if (e.target.closest('button')) box.hidePopover(); } }, note));
   document.body.append(box);
   box.addEventListener('toggle', (e) => { if (e.newState === 'closed') { box.remove(); button.focus(); } });
   box.addEventListener('keydown', (e) => {

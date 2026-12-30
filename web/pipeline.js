@@ -235,19 +235,19 @@ export async function move(ids, stage, { goOn } = {}) {
 
 /** Finds out who to write to, then writes the email if there is an AI to do it. Goes on when you look at something else. */
 export async function research(id) {
-  const { company } = row(id), { searcher, writer } = S.setup;
+  const { company, contact: { email: before } } = row(id), { searcher, writer } = S.setup;
   const doing = (text) => { if (text) working.set(id, text); else working.delete(id); if ($('.list', main)) { drawList(); redraw(id); } };
   try {
-    doing(searcher ? `${searcher} is searching the web for who to write to. This takes about a minute.` : 'Reading their website');
+    doing(searcher ? `${searcher} is looking for someone in HR or a founder, and their own address. This takes about two minutes.` : 'Reading their website');
     await api('contact', { id });
     await refresh();
-    if (writer && row(id).contact.email) {
+    if (writer && row(id).contact.email && !row(id).written) {
       doing(`${writer} is writing the email`);
       await api('write', { id });
       await refresh();
     }
-    const found = row(id).contact;
-    toast(found.email ? `${company}: ${writer ? 'the email is ready' : 'found ' + found.email}` : `${company}: found ${found.name || 'their website'}, but no address`, view.open !== id && { label: 'Open', act: () => open(id) });
+    const { contact: found, people = [] } = row(id), more = people.filter((p) => p.email).length;
+    toast(`${company}: ${!found.email ? `found ${found.name || 'their website'}, but no address` : found.email !== before ? `found ${found.email}` : more ? `${more} more to choose from. Click the name` : 'nobody else found with an address of their own'}`, view.open !== id && { label: 'Open', act: () => open(id) });
   } catch (e) {
     toast(`${company}: ${e.message}`, { bad: true });
   }

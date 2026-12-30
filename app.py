@@ -116,7 +116,7 @@ def do_prepare() -> None:
     if want < 1:
         raise RuntimeError("You already reached today's number. You can raise it in Settings.")
     wrote_to = {finder.plain(r["company"]) for r in seen["rows"] if r["sent"] or r.get("later")}
-    picked = [r for r in seen["rows"] if r["next"]["text"] == "Ready to send"]
+    picked = [r for r in seen["rows"] if r["next"]["text"] == "Ready to send"]  # some of them only have a shared inbox so far
     others = [r for r in seen["rows"] if r["next"]["kind"] in ("apply", "contact") and not (r["contact"].get("email") or r.get("skip") or r.get("searched"))
               and (r["site"] or searcher) and finder.plain(r["company"]) not in wrote_to]
     for r in sorted(picked, key=pipeline.best_first) + sorted(others, key=pipeline.best_first):
@@ -124,9 +124,15 @@ def do_prepare() -> None:
             break
         run["step"] = f"{ready} of {want} emails ready. Now: {r['company']}"
         try:
-            if not r["contact"].get("email"):
+            if not r["contact"].get("email") or r["shared"] and searcher and not r.get("searched"):
                 looked += 1
-                pipeline.update([r["id"]], outreach.find_contact(r, me) | {"searched": True})
+                try:
+                    found = outreach.find_contact(r, me)
+                except outreach.AiError:
+                    raise
+                except (RuntimeError, ValueError, requests.RequestException):  # nobody found there
+                    found = {"searched": True}
+                pipeline.update([r["id"]], found)
                 r = pipeline.find(pipeline.rows(), r["id"])
             if r["contact"].get("email") and r["contact"].get("checked", True):
                 if writer and not r["draft"]:
@@ -137,8 +143,6 @@ def do_prepare() -> None:
             trouble += 1
             if trouble == 2:
                 raise
-        except (RuntimeError, ValueError, requests.RequestException):  # nobody found there: go on with the next one
-            pipeline.update([r["id"]], {"searched": True})
     if not ready and not run["stop"]:
         raise RuntimeError("No email could be prepared. Add a contact or a website to the companies you like most, then try again.")
 
@@ -587,7 +591,7 @@ def command_line() -> argparse.Namespace:
     r.add_argument("--people", type=int, default=20, help="how many people (20)")
     s = commands.add_parser("pipeline", help="print the applications you follow and what needs you today")
     s.add_argument("--json", action="store_true", help="everything about every entry, as JSON")
-    fields = ", ".join([*pipeline.LONGEST, "contact {name, role, email, from, profile}", "draft {subject, body}", "remind {on, what}"])
+    fields = ", ".join([*pipeline.LONGEST, "contact {name, role, email, from, profile}", "people [like contact]", "draft {subject, body}", "remind {on, what}"])
     a = commands.add_parser("add", help="add one company or job to the pipeline")
     a.add_argument("entry", type=json.loads, help=f'JSON like \'{{"company": "Acme", "role": "AI engineer"}}\'. Fields: {fields}')
     u = commands.add_parser("update", help="change one entry of the pipeline")
