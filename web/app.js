@@ -1,4 +1,4 @@
-import { $, ago, api, attempt, go, h, icon, iconButton, toast } from './ui.js';
+import { $, ago, api, attempt, go, h, icon, iconButton, moment, toast } from './ui.js';
 import { S, begin, loadSetup, onChange, poll, refresh } from './state.js';
 import * as pipeline from './pipeline.js';
 import { readyOnes } from './pipeline.js';
@@ -30,12 +30,12 @@ document.addEventListener('click', (e) => {  // links inside the app change the 
 });
 
 function drawSide() {
-  const { goal, sent, ready } = S.today, needs = S.rows.filter((r) => r.due).length, { run, setup } = S;
+  const { goal, sent, planned, left, ready } = S.today, needs = S.rows.filter((r) => r.due).length, { run, setup } = S;
   const looks = JSON.stringify([page, S.version, run, setup.you, setup.gmail, new Date().getMinutes()]);
   if (looks === drawn) return;  // so that the keyboard focus is not lost for nothing
   drawn = looks;
-  const today = S.rows.filter((r) => r.next.text === 'Ready to send');
-  const prepares = !run.active && setup.writer && sent < goal && (setup.you.one_line || setup.you.proudest) && (today.some((r) => !r.written) || (ready < goal - sent && S.rows.some((r) => ['new', 'apply'].includes(r.group))));
+  const today = S.rows.filter((r) => r.next.text === 'Ready to send'), scheduled = S.rows.filter((r) => r.later).sort((a, b) => a.later.on.localeCompare(b.later.on));
+  const prepares = !run.active && setup.writer && left > 0 && (setup.you.one_line || setup.you.proudest) && (today.some((r) => !r.written) || (ready < left && S.rows.some((r) => ['new', 'apply'].includes(r.group))));
   $('#side').replaceChildren(
     h('div', { class: 'brand' }, logo(), h('span', null, 'Job Finder'), iconButton('side', 'Make the sidebar smaller or larger', () => { localStorage.slim = document.body.classList.toggle('slim') ? '1' : ''; })),
     h('nav', { class: 'nav', 'aria-label': 'Pages' }, Object.entries(PAGES).map(([name, [, shape, label]]) =>
@@ -43,9 +43,10 @@ function drawSide() {
     h('section', { class: 'today', 'aria-label': 'Today' },
       h('div', { class: 'soft' }, 'Today'),
       h('div', { class: 'soft' }, h('span', { class: 'count' }, sent), `of ${goal} sent`),
-      h('div', { class: 'bars', 'aria-hidden': 'true' }, Array.from({ length: goal }, (_, i) => h('i', { class: i < sent ? 'sent' : i < sent + ready ? 'ready' : null }))),
+      h('div', { class: 'bars', 'aria-hidden': 'true' }, Array.from({ length: goal }, (_, i) => h('i', { class: i < sent ? 'sent' : i < sent + planned ? 'planned' : i < sent + planned + ready ? 'ready' : null }))),
       h('div', { class: 'line' }, `${ready} ready to send`, ready > 0 && h('button', { type: 'button', onclick: () => go('pipeline', readyOnes()[0].id) }, 'Review', icon('right', 12))),
-      prepares && h('button', { type: 'button', class: 'plain', title: `For your ${goal - sent} best matches, ${setup.writer} finds who to write to and writes the email. You read and send them.`, onclick: attempt(() => begin('prepare')) }, icon('spark', 14), `Write ${goal - sent} with AI`),
+      scheduled.length > 0 && h('div', { class: 'line' }, `${scheduled.length} scheduled`, h('button', { type: 'button', title: `The next one goes out ${moment(scheduled[0].later.on)}`, onclick: () => go('pipeline', scheduled[0].id) }, 'Show', icon('right', 12))),
+      prepares && h('button', { type: 'button', class: 'plain', title: `For your ${left} best matches, ${setup.writer} finds who to write to and writes the email. You read and send them.`, onclick: attempt(() => begin('prepare')) }, icon('spark', 14), `Write ${left} with AI`),
       run.active ? h('div', { class: 'note' }, h('span', { class: 'spin' }), h('span', null, run.step, run.what === 'do_prepare' && h('button', { type: 'button', class: 'link', onclick: attempt(async () => { await api('stop', {}); toast('Stops after this company'); }) }, ' Stop')))
         : h('div', { class: 'note' }, icon('clock', 14), h('span', null, run.last?.at ? `Searched ${ago(run.last.at)}` : 'No search yet', setup.gmail && h('br'), setup.gmail && (run.inbox?.error ? h('span', { class: 'error' }, run.inbox.error) : `Inbox read ${run.inbox?.at ? ago(run.inbox.at) : 'soon'}`)))),
     h('a', { class: 'mine', href: '/?page=settings', 'data-go': 'settings', title: setup.gmail || 'Connect Gmail' }, icon('mail', 15), h('span', { class: 'cut' }, setup.gmail || 'Connect Gmail')));

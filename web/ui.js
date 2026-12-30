@@ -75,7 +75,11 @@ export function ago(at) {
   return minutes < 60 * 24 * 30 ? `${Math.floor(minutes / 60 / 24)}d ago` : day(at);
 }
 export const day = (at, year) => new Date(at.length === 10 ? at + 'T00:00' : at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year && { year: 'numeric' }) });
-export const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+const local = (d) => new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);  // as a date field writes it: 2026-05-04T08:00
+export const rightNow = () => local(new Date());
+export const inDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return local(d).slice(0, 10); };
+/** "Mon 4 May, 8:00 AM", or "tomorrow, 8:00 AM" when it need not be exact. */
+export const moment = (at, exact) => `${(!exact && { [inDays(0)]: 'today', [inDays(1)]: 'tomorrow' }[at.slice(0, 10)]) || new Date(at).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}, ${new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
 
 export function toast(text, { bad, label, act } = {}) {
   const box = h('div', { class: bad && 'bad' }, text, label && h('button', { type: 'button', onclick() { box.remove(); act(); } }, label));
@@ -85,9 +89,9 @@ export function toast(text, { bad, label, act } = {}) {
 // For a click that asks the server something: shows what went wrong instead of losing it.
 export const attempt = (work) => async (...args) => { try { return await work(...args); } catch (e) { toast(e.message, { bad: true }); } };
 
-export function menu(button, items) {
+export function menu(button, items, note) {
   const box = h('div', { class: 'menu', popover: 'auto', role: 'menu' }, items.map((i) => i === '-' ? h('hr')
-    : h('button', { type: 'button', role: 'menuitem', onclick() { box.hidePopover(); i.act(); } }, i.dot && h('span', { class: 'dot ' + i.dot }), i.label, i.on && icon('check', 14))));
+    : h('button', { type: 'button', role: 'menuitem', onclick() { box.hidePopover(); i.act(); } }, i.dot && h('span', { class: 'dot ' + i.dot }), i.label, i.hint && h('small', null, i.hint), i.on && icon('check', 14))), note && h('p', { onclick(e) { if (e.target.closest('button')) box.hidePopover(); } }, note));
   document.body.append(box);
   box.addEventListener('toggle', (e) => { if (e.newState === 'closed') { box.remove(); button.focus(); } });
   box.addEventListener('keydown', (e) => {

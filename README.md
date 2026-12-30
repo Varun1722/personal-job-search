@@ -40,7 +40,7 @@ On Windows, use `pip install uv` and then `uv run app.py` in place of the last l
 
 A page opens in your browser. It has four parts:
 
-- **Pipeline** is the main one. Every job, company and researcher is in one list, with its stage, the contact, how well it fits and the next step. What needs you today is on top. Open an entry to write, send, follow up or note what happened.
+- **Pipeline** is the main one. Every job, company and researcher is in one list, with its stage, the contact, how well it fits and the next step. What needs you today is on top. Open an entry to write, send or schedule an email, follow up, or note what happened.
 - **Find** searches the job sites, or finds researchers. What it finds goes into your pipeline. A job search takes a few minutes, because it reads each site slowly on purpose. This page also writes the 8 a.m. prompt above for you, from your own search.
 - **You** holds the facts that every email is built on. Start here.
 - **Settings** connects Gmail and Notion, and sets how many new emails you want to send in a day. All of it is optional.
@@ -51,9 +51,10 @@ Do you already have a list of applications in Notion? Connect it in Settings and
 
 - If Claude Code or Codex is installed on your computer and you are signed in, it finds out who to write to and writes the email. That uses the plan you already have. Antigravity can write too, but not search. With none of them you get a plain draft from your own facts, and a prompt to paste into the AI app you use.
 - An email address is used only when it is printed on a web page. The entry links to that page. The app never guesses an address.
-- **Nothing is sent until you press Send.** Without Gmail connected, your email opens in Gmail and you send it there.
+- **Nothing is sent until you press Send or Schedule.** Without Gmail connected, your email opens in Gmail and you send it there.
 - With Gmail connected, you send from the page, and answers show up in your pipeline by themselves. This needs a personal Gmail account with 2-Step Verification.
-- A follow-up is ready for you after 4 days, and a last one 8 days later. They stop when someone answers.
+- **Schedule** sends an email later, like in Gmail: tomorrow at 8:00 AM, or at any other time. Gmail does not offer this to other apps, so your computer sends it. It must be on then, with Job Finder running. If it was off, the email goes out when it is back, at most 4 hours late. After that it waits for you. For a time when your computer is off, the same menu opens the email in Gmail, where you can schedule it.
+- A follow-up is ready for you after 4 days, and a last one 8 days later. They stop when someone answers, and so does a follow-up that you scheduled.
 
 ## Good to know
 

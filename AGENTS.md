@@ -27,7 +27,7 @@ This is for the person's own computer, where `data/` stays. Every job that `dail
 
 1. `./start.sh pipeline` prints what needs them first, then everything under way. Each line starts with the id that `update` takes. `./start.sh update --help` lists the stages and fields.
 2. To find who to write to, look for a founder or the person who hires, and for an address that is printed on a public page. Never build an address from a name. Save both: `{"contact": {"name": "...", "role": "...", "email": "...", "from": "https://the-page-that-prints-it"}}`.
-3. To write an email, use only facts that the person gave you. Save it as `{"draft": {"subject": "...", "body": "..."}}`. It then waits on the page, where they read it and send it. The page also reminds them of follow-ups.
+3. To write an email, use only facts that the person gave you. Save it as `{"draft": {"subject": "...", "body": "..."}}`. It then waits on the page, where they read it and send or schedule it. The page also reminds them of follow-ups. You cannot change the text or the contact of a scheduled email: they take it off the schedule on the page first.
 4. When they tell you what happened, save it: a `stage`, `notes`, or a reminder like `{"remind": {"on": "2026-05-20", "what": "Ask about the second round"}}`.
 
 ## Every morning

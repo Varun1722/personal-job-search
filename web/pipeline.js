@@ -1,11 +1,11 @@
 // The dashboard: every application in one list, and a panel with everything about the one that is open.
-import { $, ago, api, attempt, dialog, field, h, icon, iconButton, initial, menu, toast } from './ui.js';
+import { $, ago, api, attempt, dialog, field, h, icon, iconButton, initial, menu, moment, toast } from './ui.js';
 import { S, begin, refresh } from './state.js';
 import { drawEntry } from './entry.js';
 
 export const COLOR = { Found: 'orange', 'To apply': 'yellow', Applied: 'blue', Contacted: 'purple', Replied: 'green', Interview: 'pink', Offer: 'green', 'No answer': 'gray', Rejected: 'red', 'Not interested': 'gray' };
-const GROUPS = [['needs', 'Needs you', 'green'], ['talking', 'Talking', 'green'], ['new', 'New', 'orange'], ['apply', 'To apply', 'yellow'], ['waiting', 'Waiting', 'blue'], ['closed', 'Closed', 'gray']];
-const URGENT = ['answer', 'interview', 'offer', 'contact', 'follow', 'send', 'remind'];
+const GROUPS = [['needs', 'Needs you', 'green'], ['scheduled', 'Scheduled', 'purple'], ['talking', 'Talking', 'green'], ['new', 'New', 'orange'], ['apply', 'To apply', 'yellow'], ['waiting', 'Waiting', 'blue'], ['closed', 'Closed', 'gray']];
+const URGENT = ['answer', 'missed', 'interview', 'offer', 'contact', 'follow', 'send', 'remind'];
 const COLUMNS = [['company', 'company', 'Company'], ['stage', 'stage', 'Stage'], ['contact', 'person', 'Contact'], ['fit', 'fit', 'Fit'], ['next', 'next', 'Next'], ['updated', 'clock', 'Updated']];
 const SHORT = 12;
 
@@ -64,16 +64,16 @@ function matching() {
 function drawList() {
   const rows = matching(), count = (stage) => rows.filter((r) => r.stage === stage).length, needs = rows.filter((r) => r.due).length;
   drawTop();
-  const tabs = [['All', rows.length], ['Needs you', needs], ...S.setup.stages.map((s) => [s, count(s)]).filter(([s, n]) => n || s === view.tab)];
+  const tabs = [['All', rows.length], ['Needs you', needs], ...[['Scheduled', rows.filter((r) => r.group === 'scheduled').length], ...S.setup.stages.map((s) => [s, count(s)])].filter(([s, n]) => n || s === view.tab)];
   $('.tabs', main).replaceChildren(...tabs.map(([name, n]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(name === view.tab), class: name === 'Needs you' && n && 'needs',
     onclick() { view.tab = name; view.picked.clear(); drawList(); $('.list', main).scrollTop = 0; } }, name, h('small', null, n))));
 
-  const inTab = rows.filter((r) => view.tab === 'All' || (view.tab === 'Needs you' ? r.due : r.stage === view.tab));
-  const groups = view.tab === 'All' || view.tab === 'Needs you' ? GROUPS.map(([g, title, color]) => [g, title, color, inTab.filter((r) => r.group === g)]) : [['one', view.tab, COLOR[view.tab], inTab]];
+  const inTab = rows.filter((r) => view.tab === 'All' || (view.tab === 'Needs you' ? r.due : view.tab === 'Scheduled' ? r.group === 'scheduled' : r.stage === view.tab));
+  const groups = ['All', 'Needs you', 'Scheduled'].includes(view.tab) ? GROUPS.map(([g, title, color]) => [g, title, color, inTab.filter((r) => r.group === g)]) : [['one', view.tab, COLOR[view.tab], inTab]];
   const focused = document.activeElement?.closest?.('tr.item')?.dataset.id;
   shown = [];
   const lines = groups.filter((g) => g[3].length).flatMap(([g, title, color, all]) => {
-    all.sort((a, b) => (g === 'needs' && URGENT.indexOf(a.next.kind) - URGENT.indexOf(b.next.kind)) || (g === 'waiting' ? b.updated.localeCompare(a.updated) : bestFirst(a, b)));
+    all.sort((a, b) => (g === 'needs' && URGENT.indexOf(a.next.kind) - URGENT.indexOf(b.next.kind)) || (g === 'scheduled' && a.later.on.localeCompare(b.later.on)) || (g === 'waiting' ? b.updated.localeCompare(a.updated) : bestFirst(a, b)));
     const folded = view.folded.has(g) && !view.words && g !== 'one', some = folded ? [] : g === 'one' || view.whole.has(g) || all.length <= SHORT + 3 ? all : all.slice(0, SHORT);
     shown.push(...some.map((r) => r.id));
     return [h('tr', { class: 'group' }, h('td', null, h('button', { type: 'button', class: 'fold', 'aria-expanded': String(!folded), onclick() { view.folded[folded ? 'delete' : 'add'](g); localStorage.folded = JSON.stringify([...view.folded]); drawList(); } },
@@ -116,7 +116,7 @@ function line(r, first, last) {
   h('td', { class: 'c-stage' }, h('span', { class: 'chip ' + COLOR[r.stage] }, r.stage)),
   h('td', { class: 'c-contact', title: who }, who ? [h('span', { class: 'face', 'aria-hidden': 'true' }, initial(who)), who] : h('span', { class: 'soft' }, '–')),
   h('td', { class: 'c-fit' }, fitBars(r.fit)),
-  h('td', { class: 'c-next', title: r.next.text }, doing ? h('span', { class: 'busy small' }, h('span', { class: 'spin' }), 'Working') : r.due ? h('span', { class: 'chip ' + (r.next.kind === 'answer' ? 'green' : 'orange') }, r.next.text.split(' at ')[0]) : r.next.text),
+  h('td', { class: 'c-next', title: r.next.text }, doing ? h('span', { class: 'busy small' }, h('span', { class: 'spin' }), 'Working') : r.due ? h('span', { class: 'chip ' + (r.next.kind === 'answer' ? 'green' : r.next.kind === 'missed' ? 'red' : 'orange') }, r.next.text.split(' at ')[0]) : r.later ? h('span', { class: 'at' }, icon('clock', 13), h('span', null, moment(r.later.on))) : r.next.text),
   h('td', { class: 'c-updated soft', title: new Date(r.updated).toLocaleString('en-GB') }, ago(r.updated)));
 }
 
@@ -145,14 +145,14 @@ const stages = (now, act) => S.setup.stages.flatMap((s) => [...(s === 'No answer
 
 // ---------------- the panel ----------------
 
-export async function open(id, { keep } = {}) {
+export async function open(id, { keep, ...options } = {}) {
   await flush();
   view.open = id && row(id) ? id : null;
   if (!keep) history.replaceState(null, '', view.open ? '/?company=' + id : '/');
   for (const tr of main.querySelectorAll('tr.item')) tr.classList.toggle('open', tr.dataset.id === view.open);
   const panel = $('.panel', main);
   panel.hidden = !view.open;
-  if (view.open) await show(id);
+  if (view.open) await show(id, options);
   else panel.replaceChildren();
 }
 

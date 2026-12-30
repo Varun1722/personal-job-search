@@ -1,5 +1,5 @@
 // Everything about one application: what to do now, who to write to, the job, your notes and what happened so far.
-import { ago, api, attempt, copy, day, dialog, field, fill, go, grows, h, icon, iconButton, inDays, initial, menu, outside, spinner, toast } from './ui.js';
+import { ago, api, attempt, copy, day, dialog, field, fill, go, grows, h, icon, iconButton, inDays, initial, menu, moment, outside, rightNow, spinner, toast } from './ui.js';
 import { S, refresh } from './state.js';
 import { COLOR, advance, autosave, change, flush, isWorking, logoOf, move, open, readyOnes, redraw, research } from './pipeline.js';
 
@@ -12,7 +12,7 @@ const GAP = /\[[A-Za-z][^\]\n]{2,}\](?!\()/;  // a part of a draft that only you
 
 export function drawEntry(r, { write } = {}) {
   const doing = isWorking(r.id), early = ['Found', 'To apply'].includes(r.stage), closed = r.group === 'closed';
-  const writes = !doing && reachable(r) && (write || r.next.kind === 'follow' || (early && !r.skip && !r.sent.length && r.contact.email));
+  const writes = !doing && reachable(r) && (write || r.later || r.missed || r.next.kind === 'follow' || (early && !r.skip && !r.sent.length && r.contact.email));
   return [
     h('div', { class: 'title' }, logoOf(r), h('div', { class: 'grow' },
       h('h2', null, r.company, h('span', { class: 'chip ' + COLOR[r.stage] }, r.stage)),
@@ -39,13 +39,13 @@ function applyButtons(r) {
   const link = r.url && h('a', { class: 'main', href: r.url, target: '_blank', rel: 'noopener noreferrer', onclick() { applied.className = 'main'; link.className = 'plain'; } }, 'Open the job', icon('out', 13));
   return [link, applied, laterButton(r), button('ghost', 'Not interested', () => move([r.id], 'Not interested', { goOn: true }))];
 }
-const laterButton = (r, what = '') => iconButton('clock', 'Not now: remind me later', (e) => menu(e.currentTarget, [['Tomorrow', 1], ['In 3 days', 3], ['Next week', 7]].map(([label, n]) => ({ label, act: attempt(() => later(r, inDays(n), what)) })).concat('-', { label: 'Pick a date', act: () => pickDate(r, what) })));
-async function later(r, on, what) {
+const laterButton = (r, what = '') => iconButton('clock', 'Not now: remind me later', (e) => menu(e.currentTarget, [['Tomorrow', 1], ['In 3 days', 3], ['Next week', 7]].map(([label, n]) => ({ label, act: attempt(() => putOff(r, inDays(n), what)) })).concat('-', { label: 'Pick a date', act: () => pickDate(r, what) })));
+async function putOff(r, on, what) {
   await advance(r.id, () => api('update', { ids: [r.id], changes: { remind: { on, what } } }));
   toast(`${r.company} comes back on ${day(on)}`, { label: 'Undo', act: attempt(() => change(r.id, { remind: r.remind })) });
 }
 const pickDate = (r, what = '') => dialog({ title: 'Remind me', fields: [field('On', 'on', { type: 'date', required: true, value: r.remind?.on.slice(0, 10) ?? inDays(7), min: inDays(0) }), field('What for (optional)', 'what', { value: r.remind?.what ?? what, placeholder: 'Ask about the second round' })],
-  save: ({ on, what }) => later(r, on, what) });
+  save: ({ on, what }) => putOff(r, on, what) });
 
 const applyCard = (r) => card(r.stage === 'Found' ? 'Is this one for you?' : 'Apply', h('p', { class: 'long' }, [r.location, r.pay, r.experience && `${r.experience} years`, r.posted && `posted ${day(r.posted)}`].filter(Boolean).join(' · ') || 'Nothing more is known about this job.'),
   h('div', { class: 'actions' }, applyButtons(r), r.stage === 'Found' && button('ghost', 'Keep for later', () => move([r.id], 'To apply', { goOn: true })), r.skip && reachable(r) && button('ghost', 'Write to ' + nameOf(r), () => redraw(r.id, { write: true }))));
@@ -79,10 +79,20 @@ const inGmail = (search) => 'https://mail.google.com/mail/u/0/#search/' + encode
 const link = (to, text) => `https://mail.google.com/mail/?${new URLSearchParams({ view: 'cm', fs: 1, to, su: text.subject, body: text.body })}`.replaceAll('+', '%20');
 const mailto = (to, text) => `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(text.subject)}&body=${encodeURIComponent(text.body)}`;
 
+// Good times to send, as in Gmail: 8 in the morning and 1 in the afternoon. The one you picked last comes first.
+function goodTimes() {
+  const now = new Date(), hour = now.getHours(), monday = (8 - now.getDay()) % 7 || 7, morning = (n) => `${inDays(n)}T08:00`, afternoon = (n) => `${inDays(n)}T13:00`;
+  const times = [hour < 7 && ['This morning', morning(0)], hour < 12 && ['This afternoon', afternoon(0)], ['Tomorrow morning', morning(1)], ['Tomorrow afternoon', afternoon(1)],
+    [new Date(morning(2)).toLocaleDateString('en-GB', { weekday: 'long' }) + ' morning', morning(2)], monday > 2 && ['Monday morning', morning(monday)]].filter(Boolean);
+  const last = localStorage.sendAt;
+  return last > rightNow() && !times.some(([, on]) => on === last) ? [['Same time as before', last], ...times] : times;
+}
+
 function mailCard(r) {
-  const { setup } = S, how = !r.contact.email ? 'linkedin' : setup.gmail ? 'gmail' : 'browser', n = r.sent.length, me = setup.you;
+  const { setup } = S, how = !r.contact.email ? 'linkedin' : setup.gmail ? 'gmail' : 'browser', n = r.sent.length, me = setup.you, { later } = r;
   const ready = readyOnes(), at = ready.findIndex((x) => x.id === r.id);
-  const subject = h('input', { id: 'subject', value: r.draft.subject, maxLength: 300 }), body = grows(h('textarea', { value: r.draft.body, 'aria-label': 'The message', spellcheck: true }));
+  // A scheduled email cannot be changed here: what goes out is what you saw when you scheduled it.
+  const subject = h('input', { id: 'subject', value: r.draft.subject, maxLength: 300, readOnly: !!later }), body = grows(h('textarea', { value: r.draft.body, 'aria-label': 'The message', spellcheck: true, readOnly: !!later }));
   const text = () => ({ subject: subject.value.trim(), body: body.value.trim() }), count = h('span'), saved = h('span', { role: 'status' });
   const counted = () => {
     const words = body.value.trim().split(/\s+/).filter(Boolean).length;
@@ -91,37 +101,63 @@ function mailCard(r) {
   counted(); body.addEventListener('input', counted);
   for (const input of [subject, body]) { autosave(input, r.id, () => ({ draft: text() }), () => { saved.textContent = 'Saved'; }); input.addEventListener('input', () => { saved.textContent = ''; }); }
 
-  let attach = me.attach && !!me.resume;
-  const resume = how === 'gmail' && h('button', { type: 'button', class: attach && 'on', 'aria-pressed': String(attach), onclick() {
+  let attach = later ? later.attach : me.attach && !!me.resume;
+  const resume = how === 'gmail' && (!later || attach) && h('button', { type: 'button', class: attach && 'on', disabled: !!later, 'aria-pressed': String(attach), onclick() {
     if (!me.resume) return go('you');
     attach = !attach; resume.className = attach ? 'on' : ''; resume.ariaPressed = attach; resume.replaceChildren(icon(attach ? 'check' : 'plus', 12), attach ? me.resume.name : 'Attach resume');
-  } }, icon(attach ? 'check' : 'plus', 12), attach ? me.resume.name : 'Attach resume');
+  } }, icon(attach ? 'check' : 'plus', 12), attach ? me.resume?.name ?? 'Your resume' : 'Attach resume');
 
-  const sent = () => advance(r.id, () => api('send', { id: r.id, after: n, how, attach, ...text() }));
-  const thanks = () => toast(n ? `Follow-up sent to ${nameOf(r)}` : `Sent to ${nameOf(r)}`);
-  const main = button('main', how === 'gmail' ? 'Send' : how === 'linkedin' ? 'Copy and open LinkedIn' : n ? 'Copy and open the thread' : 'Open in Gmail', async () => {
+  const complete = () => {
     const gap = (subject.value + body.value).match(GAP);
     if (gap) { body.focus(); throw new Error(`First replace ${gap[0]} with your own words.`); }
-    if (how === 'gmail') {
-      main.disabled = true; main.textContent = 'Sending';
-      try { await sent(); thanks(); } finally { main.disabled = false; main.textContent = 'Send'; }
-      return;
-    }
+  };
+  const sent = (by) => advance(r.id, () => api('send', { id: r.id, after: n, how: by, attach, ...text() }));
+  const thanks = () => toast(n ? `Follow-up sent to ${nameOf(r)}` : `Sent to ${nameOf(r)}`);
+  const label = how === 'gmail' ? later ? 'Send now' : 'Send' : how === 'linkedin' ? 'Copy and open LinkedIn' : n ? 'Copy and open the thread' : 'Open in Gmail';
+  const main = button(later ? 'ghost' : 'main', label, async () => {
+    complete();
+    if (how !== 'gmail') return elsewhere();
+    main.disabled = true; main.textContent = 'Sending';
+    try { await sent('gmail'); thanks(); } finally { main.disabled = false; main.textContent = label; }
+  });
+  const elsewhere = () => {
     if (how === 'linkedin' || n) navigator.clipboard.writeText(body.value.trim());
     window.open(how === 'linkedin' ? r.contact.profile : n ? inGmail(`in:sent to:${r.contact.email}`) : link(r.contact.email, text()), '_blank', 'noopener');
+    if (how === 'gmail') toast(`In Gmail, use the arrow beside Send${attach ? ', and add your resume there: a link cannot carry it' : ''}`);
     asks();
-  });
+  };
   const foot = h('div', { class: 'actions send' });
   const otherApp = async () => { await flush(); location.href = mailto(r.contact.email, text()); asks(); };
-  const usual = () => fill(foot, main, laterButton(r), how === 'browser' && !n && button('ghost', 'Other mail app', otherApp), button('ghost', n ? 'No follow-up' : 'Skip', skip), !n && button('ghost', 'Not interested', () => move([r.id], 'Not interested', { goOn: true })));
-  const asks = () => fill(foot, h('b', { class: 'grow' }, 'Did you send it?'), button('main', 'Yes, sent', async () => { await sent(); thanks(); }), button('ghost', 'Not yet', usual));
+  const usual = () => (later ? fill(foot, button('plain', 'Change the time', times), button('ghost', 'Cancel and edit', unplan), main)
+    : fill(foot, main, how === 'gmail' ? button('plain', [icon('clock', 15), 'Schedule'], times, { title: 'Schedule send' }) : laterButton(r), how === 'browser' && !n && button('ghost', 'Other mail app', otherApp),
+      button('ghost', n ? 'No follow-up' : 'Skip', skip), !n && button('ghost', 'Not interested', () => move([r.id], 'Not interested', { goOn: true }))));
+  const asks = () => fill(foot, h('b', { class: 'grow' }, how === 'gmail' ? 'Did you schedule it in Gmail?' : 'Did you send it?'), button('main', how === 'gmail' ? 'Yes' : 'Yes, sent', async () => { await sent(how === 'linkedin' ? how : 'browser'); if (how === 'gmail') toast('Noted. Gmail sends it'); else thanks(); }), button('ghost', 'Not yet', usual));
+
+  const times = (e) => {
+    complete();
+    const pick = () => dialog({ title: 'Schedule send', hint: 'The time is your own. For a company abroad, think of their morning.', button: 'Schedule send', save: ({ on }) => plan(on),
+      fields: [field('Date and time', 'on', { type: 'datetime-local', required: true, min: rightNow(), value: later?.on ?? `${inDays(1)}T08:00` })] });
+    menu(e.currentTarget, [...goodTimes().map(([name, on]) => ({ label: name, hint: moment(on, true), act: attempt(() => plan(on)) })), { label: 'Pick date and time', act: pick },
+      ...(later ? [] : ['-', { label: 'Remind me instead', act: () => pickDate(r) }])],
+    ['Goes out from this computer, so leave it on with Job Finder running. ', !later && button('link', 'Off then? Schedule it in Gmail', elsewhere)]);
+  };
+  const plan = async (on) => {
+    const act = () => api('schedule', { id: r.id, after: n, on, attach, ...text() });
+    if (later) { await act(); await refresh(); await redraw(r.id); } else await advance(r.id, act);
+    localStorage.sendAt = on;
+    toast(`Goes out to ${nameOf(r)} ${moment(on)}`, !later && { label: 'Undo', act: attempt(unplan) });
+  };
+  const unplan = async () => {
+    await api('schedule', { id: r.id, on: '' });
+    await refresh(); await open(r.id, { write: true });
+  };
   const skip = async () => {
     await advance(r.id, () => api('update', { ids: [r.id], changes: { skip: true } }));
     toast(n ? `No follow-up to ${nameOf(r)}` : `No email to ${nameOf(r)}`, { label: 'Undo', act: attempt(() => change(r.id, { skip: false })) });
   };
   usual();
 
-  const helper = setup.writer ? h('button', { type: 'button', onclick: attempt(async () => {
+  const helper = later ? null : setup.writer ? h('button', { type: 'button', onclick: attempt(async () => {
     const old = { ...r.draft }, written = r.written;
     await flush();
     helper.disabled = true; helper.lastChild.textContent = `${setup.writer} is writing`;
@@ -133,14 +169,16 @@ function mailCard(r) {
 
   const from = r.contact.from, source = !r.contact.email ? null : /^https?:/.test(from) && URL.canParse(from) ? outside(from, `Printed on ${new URL(from).hostname.replace('www.', '')}`, icon('out', 11)) : from ? `From ${from}` : null;
   return h('section', { class: 'card mail', 'aria-label': 'Message' },
-    h('header', null, h('b', null, how === 'linkedin' ? 'LinkedIn message' : n ? `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
-    h('div', { class: 'line' }, h('span', null, 'From'), setup.gmail && how === 'gmail' ? h('span', { class: 'cut' }, setup.gmail) : how === 'linkedin' ? 'Your LinkedIn' : h('span', null, 'Your own mailbox. ', h('a', { class: 'link', href: '/?page=settings', 'data-go': 'settings' }, 'Connect Gmail'), ' to send from here')),
-    h('div', { class: 'line' }, h('span', null, 'To'), h('div', { class: 'address grow' }, h('span', { class: 'to' }, h('span', { class: 'face', 'aria-hidden': 'true' }, initial(nameOf(r))), h('span', { class: 'cut' }, nameOf(r))), h('span', { class: 'soft small' }, r.contact.name && r.contact.email)), button('link small', 'Edit', () => editContact(r))),
+    h('header', null, h('b', { class: 'at' }, later ? [icon('clock', 14), `Goes out ${moment(later.on)}`] : how === 'linkedin' ? 'LinkedIn message' : n ? `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
+    r.missed && h('p', { class: 'warn' }, r.missed),
+    h('div', { class: 'line' }, h('span', null, 'From'), setup.gmail && how === 'gmail' ? h('span', { class: 'cut' }, setup.gmail) : how === 'linkedin' ? 'Your LinkedIn' : h('span', null, 'Your own mailbox. ', h('a', { class: 'link', href: '/?page=settings', 'data-go': 'settings' }, 'Connect Gmail'), ' to send or schedule from here')),
+    h('div', { class: 'line' }, h('span', null, 'To'), h('div', { class: 'address grow' }, h('span', { class: 'to' }, h('span', { class: 'face', 'aria-hidden': 'true' }, initial(nameOf(r))), h('span', { class: 'cut' }, nameOf(r))), h('span', { class: 'soft small' }, r.contact.name && r.contact.email)), !later && button('link small', 'Edit', () => editContact(r))),
     how !== 'linkedin' && h('div', { class: 'line' }, h('label', { htmlFor: 'subject' }, 'Subject'), subject),
     body,
-    r.wrote_before && !n && h('p', { class: 'warn' }, `You already wrote to this address on ${day(r.wrote_before.at)}, about ${[r.wrote_before.role, r.wrote_before.company].filter(Boolean).join(' at ')}. `, button(null, 'Open it', () => open(r.wrote_before.id))),
-    r.contact.email && r.contact.checked === false && h('p', { class: 'warn' }, 'The AI named this address, but this app could not see it on the page. Look yourself first. ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true } }))),
+    r.wrote_before && !n && !later && h('p', { class: 'warn' }, `${r.wrote_before.planned ? 'An email to this address goes out' : 'You already wrote to this address'} on ${day(r.wrote_before.at)}, about ${[r.wrote_before.role, r.wrote_before.company].filter(Boolean).join(' at ')}. `, button(null, 'Open it', () => open(r.wrote_before.id))),
+    r.contact.email && r.contact.checked === false && !later && h('p', { class: 'warn' }, 'The AI named this address, but this app could not see it on the page. Look yourself first. ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true } }))),
     h('div', { class: 'under' }, helper, resume, source, h('span', { class: 'grow' }), saved, count),
+    later && h('p', { class: 'warn soft' }, 'It goes out from this computer, so leave it on with Job Finder running. If it is off then, the email goes out when it is back. If that is hours later, it waits here for you.'),
     foot);
 }
 

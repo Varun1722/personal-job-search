@@ -1,10 +1,11 @@
 """Sends from your own Gmail and notices answers.
 
 It signs in with an app password: 16 letters that Google makes for one program, which you can delete at any
-time. Nothing is ever sent unless you press Send on the page.
+time. Nothing is ever sent unless you press Send or Schedule on the page.
 """
 from __future__ import annotations
 
+import contextlib
 import email
 import html
 import imaplib
@@ -21,14 +22,20 @@ REFUSED = "Gmail did not accept that. Use an app password (16 letters), not your
 _HEADERS = "FROM DATE SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES AUTO-SUBMITTED X-AUTOREPLY PRECEDENCE X-FAILED-RECIPIENTS"
 
 
+class Unreachable(RuntimeError):
+    """Nothing was sent, and the same email may work in a minute."""
+
+
 def _smtp(address: str, password: str) -> smtplib.SMTP_SSL:
     # Without a name, Python looks up the name of this computer. That takes 5 seconds on a Mac, and the name ends up in every email.
     s = smtplib.SMTP_SSL("smtp.gmail.com", 465, local_hostname="localhost", timeout=30, context=ssl.create_default_context())
     try:
         s.login(address, password)
-    except smtplib.SMTPException:
+    except smtplib.SMTPException as e:
         s.close()
-        raise RuntimeError(REFUSED) from None
+        if getattr(e, "smtp_code", 0) >= 500:
+            raise RuntimeError(REFUSED) from None
+        raise Unreachable("Gmail is busy right now. Nothing was sent. Try again in a minute.") from None
     return s
 
 
@@ -68,12 +75,20 @@ def build(sender: tuple[str, str], to: str, subject: str, body: str, earlier: li
 def send(message: EmailMessage, address: str, password: str) -> str:
     """Send it and return its message id."""
     try:
-        with _smtp(address, password) as s:
-            s.send_message(message)
+        s = _smtp(address, password)
+    except OSError as e:
+        raise Unreachable(f"Could not reach Gmail: {type(e).__name__}. Nothing was sent.") from None
+    try:
+        s.send_message(message)
     except smtplib.SMTPRecipientsRefused:
         raise RuntimeError("Gmail says that address does not exist. Nothing was sent.") from None
-    except (smtplib.SMTPException, OSError) as e:
-        raise RuntimeError(f"Gmail did not take the email: {type(e).__name__}. Look in your Sent folder before you try again.") from None
+    except smtplib.SMTPResponseException as e:  # a clear no. From 400 to 499 it means: not now
+        raise (Unreachable if 400 <= e.smtp_code < 500 else RuntimeError)(f"Gmail did not take the email: {e.smtp_error.decode(errors='replace')[:200]}") from None
+    except (smtplib.SMTPException, OSError):
+        raise RuntimeError("The connection to Gmail broke off. Look in your Sent folder before you send it again.") from None
+    finally:
+        with contextlib.suppress(OSError):  # it is sent by now, also when saying goodbye fails
+            s.quit()
     return message["Message-ID"]
 
 

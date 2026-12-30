@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import shutil
+import tempfile
 import threading
 from datetime import date
 from pathlib import Path
@@ -29,10 +30,10 @@ def load(name: str, default):
 
 def save(name: str, value) -> None:
     DATA.mkdir(mode=0o700, exist_ok=True)
-    tmp = DATA / f"{name}.tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+    file, tmp = tempfile.mkstemp(".tmp", name, DATA)  # a name of its own, because two parts of the app may save at the same moment
+    with os.fdopen(file, "w", encoding="utf-8") as f:
         json.dump(value, f, ensure_ascii=False, indent=1)
-    tmp.replace(DATA / name)
+    os.replace(tmp, DATA / name)
 
 
 @contextlib.contextmanager

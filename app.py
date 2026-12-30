@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 import webbrowser
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,7 +40,9 @@ WEB = Path(__file__).parent / "web"
 KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 FILES = {f"/{f.relative_to(WEB).as_posix()}": f for f in WEB.rglob("*") if f.suffix in KINDS}
 
-busy, sending = threading.Lock(), threading.Lock()
+LATE_HOURS = 4  # how late a scheduled email may still go out. Then it waits for you: an email for 8 in the morning is not meant for 8 in the evening
+
+busy, sending = threading.Lock(), threading.RLock()
 run = {"active": False, "what": "", "step": "", "error": "", "sources": {}, "stop": False}
 inbox = {"at": "", "error": ""}
 
@@ -109,10 +112,10 @@ def do_prepare() -> None:
     if not (me["one_line"] or me["proudest"]):
         raise RuntimeError("First fill in “You in one line” on the You page. Every email is built on it.")
     writer, searcher, seen = outreach.chosen_ai(me), outreach.chosen_ai(me, web=True), pipeline.view(q, me)
-    want, ready, looked, trouble = me["goal"] - seen["today"]["sent"], 0, 0, 0
+    want, ready, looked, trouble = seen["today"]["left"], 0, 0, 0
     if want < 1:
         raise RuntimeError("You already reached today's number. You can raise it in Settings.")
-    wrote_to = {finder.plain(r["company"]) for r in seen["rows"] if r["sent"]}
+    wrote_to = {finder.plain(r["company"]) for r in seen["rows"] if r["sent"] or r.get("later")}
     picked = [r for r in seen["rows"] if r["next"]["text"] == "Ready to send"]
     others = [r for r in seen["rows"] if r["next"]["kind"] in ("apply", "contact") and not (r["contact"].get("email") or r.get("skip") or r.get("searched"))
               and (r["site"] or searcher) and finder.plain(r["company"]) not in wrote_to]
@@ -224,28 +227,98 @@ def start(work, *args) -> bool:
 
 # ---------------- what the page can ask for ----------------
 
+def checked(body: dict) -> tuple[dict, dict]:
+    """The entry and the text, if this email may go out. `after` is how many were sent before, so a double click cannot send twice."""
+    r = pipeline.find(pipeline.rows(), body["id"])
+    text = pipeline.clean({"draft": {"subject": body.get("subject"), "body": body.get("body")}})["draft"]
+    if body["after"] != len(r["sent"]):
+        raise ValueError("This was already sent.")
+    if left := pipeline.gaps(f"{text['subject']}\n{text['body']}"):
+        raise ValueError(f"First replace {left[0]} with your own words.")
+    if not text["body"]:
+        raise ValueError("The email is empty.")
+    if body["how"] == "gmail":
+        if not load("keys.json", {}).get("gmail"):
+            raise ValueError("Connect Gmail first.")
+        if not r["contact"].get("email") or not text["subject"]:
+            raise ValueError("Add a subject." if r["contact"].get("email") else "Add an address first.")
+        if body.get("attach") and not you()["resume"]:
+            raise ValueError("Your resume is no longer on the You page. Add it again, or send without it.")
+    elif body["how"] not in ("browser", "linkedin"):
+        raise ValueError("Send how?")
+    return r, text
+
+
 def send_email(body: dict) -> None:
-    """Send it, or note that you sent it yourself. `after` is how many were sent before, so a double click cannot send twice."""
+    """Send it, or note that you sent it yourself."""
     with sending:
-        r, me = pipeline.find(pipeline.rows(), body["id"]), you()
-        text = pipeline.clean({"draft": {"subject": body.get("subject"), "body": body.get("body")}})["draft"]
-        if body["after"] != len(r["sent"]):
-            raise ValueError("This was already sent.")
-        if left := pipeline.gaps(f"{text['subject']}\n{text['body']}"):
-            raise ValueError(f"First replace {left[0]} with your own words.")
-        if not text["body"]:
-            raise ValueError("The email is empty.")
+        r, text = checked(body)
         message_id = ""
         if body["how"] == "gmail":
-            k, to = load("keys.json", {}), r["contact"].get("email")
-            if not k.get("gmail") or not to or not text["subject"]:
-                raise ValueError("Connect Gmail first." if not k.get("gmail") else "Add an address first." if not to else "Add a subject.")
-            attach = store.DATA / "resume.pdf" if body.get("attach") and me["resume"] else None
-            message_id = mail.send(mail.build((me["name"], k["gmail"]), to, text["subject"], text["body"], [s["id"] for s in r["sent"] if s["id"]], attach,
+            k, me = load("keys.json", {}), you()
+            attach = store.DATA / "resume.pdf" if body.get("attach") else None
+            message_id = mail.send(mail.build((me["name"], k["gmail"]), r["contact"]["email"], text["subject"], text["body"], [s["id"] for s in r["sent"] if s["id"]], attach,
                                               attach and me["resume"]["name"]), k["gmail"], k["gmail_password"])
-        elif body["how"] not in ("browser", "linkedin"):
-            raise ValueError("Send how?")
         pipeline.record_sent(r["id"], text["subject"], text["body"], body["how"], message_id)
+
+
+def schedule(body: dict) -> None:
+    """Send it at the time in `on`, with the text you see now. Without a time it comes off the schedule, and the text stays."""
+    with sending:
+        if not body["on"]:
+            if not pipeline.find(pipeline.rows(), body["id"]).get("later"):
+                raise ValueError("It is no longer on the schedule. “What happened” below tells whether it was sent.")
+            return pipeline.plan(body["id"], None)
+        r, text = checked(body | {"how": "gmail"})
+        on = datetime.fromisoformat(body["on"])
+        if on <= datetime.now():
+            raise ValueError("Pick a time that is still to come.")
+        pipeline.plan(r["id"], {"on": on.isoformat(timespec="minutes"), "made": now(), "attach": bool(body.get("attach"))}, draft=text)
+
+
+def send_due() -> bool:
+    """Send the scheduled email that has waited longest, if its time has come. False when something cannot go out right now."""
+    well = True
+    for due in sorted((r for r in pipeline.rows() if r.get("later") and r["later"]["on"] <= now()), key=lambda r: r["later"]["on"]):
+        later, why = due["later"], ""
+        if later.get("started"):
+            why = "Job Finder was stopped while it sent this. Look in your Sent folder before you send it again."
+        elif datetime.now() - datetime.fromisoformat(later["on"]) > timedelta(hours=LATE_HOURS):
+            why = f"This was to go out on {pipeline.when(later['on'], date.min)}. This computer was off or offline then, or Job Finder was not running."
+        elif due["sent"]:  # a follow-up: they may have answered a minute ago
+            try:
+                check_answers()
+            except Exception:  # without the inbox nobody knows, so this one waits. The next one may go
+                well = False
+                continue
+        with sending:
+            r = pipeline.find(pipeline.rows(), due["id"])
+            if r.get("later") != later:  # you took it off, or they answered
+                continue
+            if why:
+                pipeline.plan(r["id"], None, missed=why)
+                continue
+            pipeline.plan(r["id"], later | {"started": True})  # if the computer stops now, nobody knows whether it went out, so it must not go out again by itself
+            try:
+                send_email({"id": r["id"], "after": len(r["sent"]), "how": "gmail", "attach": later["attach"], **r["draft"]})
+            except mail.Unreachable:
+                pipeline.plan(r["id"], later)
+                return False
+            except Exception as e:
+                pipeline.plan(r["id"], None, missed=str(e) or type(e).__name__)
+        break
+    return well
+
+
+def send_on_time() -> None:
+    """While the page runs: send what you scheduled, one email every 15 seconds."""
+    while True:
+        try:
+            well = send_due()
+        except Exception:  # one problem must not keep all later emails from going out
+            traceback.print_exc()
+            well = False
+        time.sleep(15 if well else 60)
 
 
 def check_answers() -> int:
@@ -379,7 +452,7 @@ GET = {"/api/setup": setup, "/api/pipeline": the_list, "/api/entry": entry,
        "/api/people": lambda asked: load("people.json", {"topic": "", "at": "", "people": []}),
        "/api/prompt": lambda asked: {"prompt": outreach.prompt(pipeline.find(pipeline.rows(), asked.get("id", "")), you())}}
 
-POST = {"/api/update": lambda b: pipeline.update(b["ids"], b["changes"]), "/api/add": lambda b: {"id": pipeline.add(b)["id"]}, "/api/send": send_email,
+POST = {"/api/update": lambda b: pipeline.update(b["ids"], b["changes"]), "/api/add": lambda b: {"id": pipeline.add(b)["id"]}, "/api/send": send_email, "/api/schedule": schedule,
         "/api/contact": lambda b: learn(b["id"], outreach.find_contact), "/api/write": lambda b: learn(b["id"], lambda r, me: {"draft": outreach.write(r, me)}),
         "/api/you": save_you, "/api/read": lambda b: save_you(outreach.read_resume(b["text"], you())), "/api/resume": save_resume, "/api/connect": connect, "/api/gmail": connect_gmail,
         "/api/answers": lambda b: {"answered": check_answers()}, "/api/stop": lambda b: run.update(stop=True)}
@@ -470,7 +543,7 @@ def pipeline_report(seen: dict) -> str:
     """The pipeline as Markdown: what needs you, then everything that is under way."""
     day = date.today()
     out = [f"# Your pipeline, {day.day} {day:%B %Y}", "", f"{seen['today']['sent']} of {seen['today']['goal']} sent today."]
-    titles = {"needs": "Needs you", "talking": "Talking", "waiting": "Waiting for an answer", "apply": "To apply", "new": "New"}
+    titles = {"needs": "Needs you", "scheduled": "Scheduled", "talking": "Talking", "waiting": "Waiting for an answer", "apply": "To apply", "new": "New"}
     for group, title in titles.items():
         rows = sorted((r for r in seen["rows"] if r["group"] == group), key=pipeline.best_first)
         if rows:
@@ -571,7 +644,8 @@ if __name__ == "__main__":
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Page)
     except OSError:
         sys.exit(f"Port {PORT} is in use. If Job Finder is already running, open http://127.0.0.1:{PORT}")
-    threading.Thread(target=look_after, daemon=True).start()
+    for work in (look_after, send_on_time):
+        threading.Thread(target=work, daemon=True).start()
     print(f"Job Finder is running at http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
     if not os.environ.get("NO_BROWSER"):
         webbrowser.open(f"http://127.0.0.1:{PORT}")

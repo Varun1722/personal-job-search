@@ -1,7 +1,7 @@
 // What every page knows, and how it stays fresh.
 import { api } from './ui.js';
 
-export const S = { setup: null, rows: [], today: { goal: 10, sent: 0, ready: 0 }, version: '', run: { active: false, inbox: {}, last: {} } };
+export const S = { setup: null, rows: [], today: { goal: 10, sent: 0, planned: 0, left: 10, ready: 0 }, version: '', run: { active: false, inbox: {}, last: {} } };
 const listeners = [];
 export const onChange = (listener) => listeners.push(listener);
 const tell = (what) => listeners.forEach((l) => l(what));

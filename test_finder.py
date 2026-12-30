@@ -409,7 +409,7 @@ class Applications(Data):
         on = date.today() + timedelta(days=2)
         id = self.row(stage="Interview", remind={"on": f"{on}T16:00", "what": "Interview"})
         self.assertEqual([self.step(id, n)[1:] for n in (0, 1, 3)],
-                         [(f"Interview {on.day} {on:%b} at 16:00", False), ("Interview tomorrow at 16:00", True), ("How did it go?", True)])
+                         [(f"Interview {on.day} {on:%b} at 4:00 PM", False), ("Interview tomorrow at 4:00 PM", True), ("How did it go?", True)])
 
     def message(self, kind="reply", sender="ann@acme.test", refs=()):
         return {"id": "<m1>", "refs": list(refs), "from": sender, "kind": kind, "at": pipeline.stamp(), "text": "Yes"}
@@ -441,7 +441,7 @@ class Applications(Data):
         self.assertEqual(texts(self.view(goal=2)), ["Ready to send", "Email written", "Ready to send", "Email written"])
         pipeline.record_sent(ids[0], "Hello", "First", "browser")
         seen = self.view(goal=2)
-        self.assertEqual((seen["today"], texts(seen)[1:]), ({"goal": 2, "sent": 1, "ready": 1}, ["Already wrote to them", "Ready to send", "Email written"]))
+        self.assertEqual((seen["today"], texts(seen)[1:]), ({"goal": 2, "sent": 1, "planned": 0, "left": 1, "ready": 1}, ["Already wrote to them", "Ready to send", "Email written"]))
         self.assertEqual(self.view(one_line="", proudest="")["today"]["ready"], 0)  # there is nothing to say about you yet
 
     def test_a_draft_with_open_parts_is_not_ready(self):
@@ -504,6 +504,165 @@ class Applications(Data):
         run("update", id, '{"stage": "Applied"}')
         self.assertIn(f"## Waiting for an answer (1)\n\n- {id}: Acme, AI engineer. Applied. fit ", run("pipeline"))
         self.assertEqual(json.loads(run("pipeline", "--json"))[0]["stage"], "Applied")
+
+
+def ahead(**time):
+    """That much from now, or back with minus, as the page writes it."""
+    return (datetime.now() + timedelta(**time)).isoformat(timespec="minutes")
+
+
+class Scheduled(Data):
+    """An email that goes out by itself, at the time you picked."""
+
+    def setUp(self):
+        super().setUp()
+        store.save("keys.json", {"gmail": "sam@x.test", "gmail_password": "p"})
+        store.save("profile.json", ME)
+        self.post = mock.Mock(side_effect=lambda message, *login: message["Message-ID"])
+        self.patch(mail, "send", self.post)
+        self.patch(mail, "answers", lambda *asked: [])
+        self.patch(app, "inbox", {"at": "", "error": ""})
+
+    def later(self, on=None, **given):
+        """An entry with a scheduled email. A time in the past stands for a time that has come."""
+        id = self.row(**given)
+        app.schedule({"id": id, "after": len(self.now(id)["sent"]), "on": ahead(days=1), "attach": False, "subject": "Hello", "body": "Hi Ann"})
+        if on:
+            pipeline.plan(id, self.now(id)["later"] | {"on": on})
+        return id
+
+    CONTACTED = {"stage": "Contacted", "sent": [{"at": days_ago(9), "to": "ann@acme.test", "subject": "Hello", "body": "Hi", "how": "gmail", "id": "<sent1>"}]}
+
+    def test_goes_out_once_when_its_time_has_come(self):
+        early, id = self.later(company="Not yet"), self.later(on=ahead(minutes=-1))
+        self.assertEqual([app.send_due(), app.send_due()], [True, True])
+        r, [message, *login] = self.now(id), self.post.call_args.args
+        self.assertEqual((self.post.call_count, message["To"], message["Subject"], login), (1, "ann@acme.test", "Hello", ["sam@x.test", "p"]))
+        self.assertIn("Hi Ann", message.get_body(("plain",)).get_content())
+        self.assertEqual((r["stage"], len(r["sent"]), r["sent"][0]["id"], r["later"], r["draft"]), ("Contacted", 1, message["Message-ID"], None, None))
+        self.assertEqual((self.now(early)["stage"], self.step(early)[1:]), ("To apply", (f"Goes out {pipeline.when(self.now(early)['later']['on'], date.today())}", False)))
+
+    def test_what_goes_out_is_what_you_saw(self):
+        id = self.later(on=ahead(minutes=-1))
+        for changes in ({"draft": {"subject": "Hello", "body": "Something else"}}, {"contact": {"email": "else@x.test"}}):
+            with self.assertRaisesRegex(ValueError, "Take it off the schedule first"):
+                pipeline.update([id], changes)
+        with self.assertRaisesRegex(ValueError, "Unknown field: later"):  # only the page can schedule: no command and no AI tool
+            pipeline.update([id], {"later": {"on": ahead(days=1)}})
+        app.send_due()
+        self.assertEqual((self.post.call_args.args[0]["To"], self.now(id)["sent"][0]["body"]), ("ann@acme.test", "Hi Ann"))
+
+    def test_taken_off_it_stays_a_draft(self):
+        id = self.later(on=ahead(minutes=-1))
+        app.schedule({"id": id, "on": ""})
+        app.send_due()
+        self.assertEqual((self.post.called, self.now(id)["draft"], self.step(id)[1]), (False, {"subject": "Hello", "body": "Hi Ann"}, "Email written"))
+        with self.assertRaisesRegex(ValueError, "no longer on the schedule"):
+            app.schedule({"id": id, "on": ""})
+
+    def test_done_with_them_means_no_email(self):
+        for stage, goes_out in (("Applied", True), ("Not interested", False), ("Replied", False), ("Rejected", False)):
+            id = self.later(company=stage)
+            pipeline.update([id], {"stage": stage})
+            self.assertEqual(bool(self.now(id)["later"]), goes_out, stage)
+            pipeline.update([id], {"stage": "To apply"})  # Undo
+            self.assertEqual((bool(self.now(id)["later"]), self.step(id)[0]), (True, "scheduled"), stage)
+        pipeline.update([id], {"skip": True})
+        self.assertIsNone(self.now(id)["later"])
+
+    def test_a_follow_up_stops_when_they_answered_a_minute_ago(self):
+        id, other = self.later(on=ahead(minutes=-1), **self.CONTACTED), self.later(on=ahead(minutes=-1), company="Beta", contact={"email": "b@beta.test"}, **self.CONTACTED)
+        reply = {"id": "<m1>", "refs": [], "from": "ann@acme.test", "kind": "reply", "at": pipeline.stamp(), "text": "Yes"}
+        with mock.patch.object(mail, "answers", return_value=[reply]):
+            app.send_due()
+        r = self.now(id)
+        self.assertEqual((r["stage"], len(r["sent"]), r["later"], [x["what"] for x in r["log"]][-2:]), ("Replied", 1, None, ["Ann Roe answered", "Cancelled the scheduled email"]))
+        self.assertEqual(([c.args[0]["To"] for c in self.post.call_args_list], len(self.now(other)["sent"])), (["b@beta.test"], 2))
+
+    def test_without_the_inbox_only_first_emails_go_out(self):
+        follow_up, first = self.later(on=ahead(minutes=-9), **self.CONTACTED), self.later(on=ahead(minutes=-1), company="Beta", contact={"email": "b@beta.test"})
+        with mock.patch.object(mail, "answers", side_effect=RuntimeError("Could not read Gmail")):
+            self.assertFalse(app.send_due())
+        self.assertEqual((self.step(follow_up)[0], self.now(first)["stage"], self.post.call_count), ("scheduled", "Contacted", 1))
+
+    def test_offline_it_tries_again(self):
+        id = self.later(on=ahead(minutes=-1))
+        with mock.patch.object(mail, "send", side_effect=mail.Unreachable("Could not reach Gmail")):
+            self.assertFalse(app.send_due())
+        self.assertEqual(self.step(id)[0], "scheduled")
+        self.assertTrue(app.send_due())
+        self.assertEqual(self.now(id)["stage"], "Contacted")
+
+    def test_a_little_late_goes_out_and_much_later_waits_for_you(self):
+        late, too_late = self.later(on=ahead(hours=-3), company="Late"), self.later(on=ahead(hours=-5), company="Too late", contact={"email": "b@beta.test"})
+        app.send_due()
+        self.assertEqual((self.post.call_count, self.now(late)["stage"], self.step(too_late)), (1, "Contacted", ("missed", "Was not sent", True)))
+        self.assertIn("This was to go out on ", self.now(too_late)["missed"])
+        app.schedule({"id": too_late, "after": 0, "on": ahead(days=1), "subject": "Hello", "body": "Hi"})
+        self.assertEqual((self.now(too_late)["missed"], self.step(too_late)[0]), (None, "scheduled"))
+
+    def test_a_refusal_waits_for_you_with_the_reason(self):
+        id = self.later(on=ahead(minutes=-1))
+        with mock.patch.object(mail, "send", side_effect=RuntimeError("Daily limit reached")):
+            app.send_due()
+        app.send_due()
+        self.assertEqual((self.post.called, self.now(id)["missed"], self.now(id)["draft"]["body"], self.step(id)[2]), (False, "Daily limit reached", "Hi Ann", True))
+        pipeline.update([id], {"skip": True})
+        self.assertEqual(self.step(id)[0], "apply")
+
+    def test_stopped_in_the_middle_it_never_goes_out_twice(self):
+        class PowerCut(BaseException):
+            pass
+        id = self.later(on=ahead(minutes=-1))
+        with mock.patch.object(mail, "send", side_effect=PowerCut), self.assertRaises(PowerCut):
+            app.send_due()
+        self.assertEqual(self.step(id)[1], "Going out now")
+        app.send_due()  # after a restart
+        self.assertEqual((self.post.called, self.step(id)[0]), (False, "missed"))
+        self.assertIn("Look in your Sent folder", self.now(id)["missed"])
+
+    def test_what_cannot_be_scheduled(self):
+        id = self.row()
+        good = {"id": id, "after": 0, "on": ahead(days=1), "attach": False, "subject": "Hello", "body": "Hi Ann"}
+        for change, want in (({"on": ahead(minutes=-5)}, "still to come"), ({"body": "Hi [name of the paper]"}, "First replace"), ({"body": " "}, "empty"), ({"subject": ""}, "subject"),
+                             ({"attach": True}, "resume is no longer"), ({"after": 1}, "already sent")):
+            with self.assertRaisesRegex(ValueError, want):
+                app.schedule(good | change)
+        store.save("keys.json", {})
+        with self.assertRaisesRegex(ValueError, "Connect Gmail first"):
+            app.schedule(good)
+        self.assertIsNone(self.now(id).get("later"))
+
+    def test_the_resume_goes_along(self):
+        app.save_resume({"data": "JVBERi0xLjQ=", "name": "Sam.pdf"})
+        id = self.row()
+        app.schedule({"id": id, "after": 0, "on": ahead(days=1), "attach": True, "subject": "Hello", "body": "Hi"})
+        pipeline.plan(id, self.now(id)["later"] | {"on": ahead(minutes=-1)})
+        app.send_due()
+        self.assertEqual([a.get_filename() for a in self.post.call_args.args[0].iter_attachments()], ["Sam.pdf"])
+
+    def test_today_counts_the_day_you_pressed_the_button(self):
+        view = lambda: pipeline.view(finder.clean(FORM), ME | {"goal": 2})  # noqa: E731
+        id, same_person, other = self.later(), self.row(role="Data scientist"), self.row(company="Beta", contact={"email": "b@beta.test", "checked": True})
+        seen = view()
+        text = {r["id"]: (r["group"], r["next"]["text"]) for r in seen["rows"]}
+        self.assertEqual(seen["today"], {"goal": 2, "sent": 0, "planned": 1, "left": 1, "ready": 1})
+        self.assertEqual((text[id][0], text[same_person][1], text[other][1]), ("scheduled", "Already wrote to them", "Ready to send"))
+        self.assertTrue(pipeline.details(same_person, finder.clean(FORM))["wrote_before"]["planned"])
+        self.assertIn("## Scheduled (1)", app.pipeline_report(seen))
+        pipeline.plan(id, {"on": ahead(minutes=-1), "made": days_ago(1), "attach": False})  # scheduled yesterday evening for this morning
+        app.send_due()
+        self.assertEqual(view()["today"], {"goal": 2, "sent": 1, "planned": 0, "left": 2, "ready": 1})
+
+    def test_one_problem_does_not_stop_the_others(self):
+        class Asleep(Exception):
+            pass
+        waits = mock.Mock(side_effect=[None, None, Asleep])
+        self.patch(app.time, "sleep", waits)
+        self.patch(app.traceback, "print_exc", lambda: None)
+        with mock.patch.object(app, "send_due", side_effect=[OSError("disk full"), False, True]), self.assertRaises(Asleep):
+            app.send_on_time()
+        self.assertEqual([c.args[0] for c in waits.call_args_list], [60, 60, 15])
 
 
 class Writing(Data):
@@ -625,6 +784,24 @@ class Mail(unittest.TestCase):
         for text in ("Yes!\n\nOn Mon, 4 May 2026 at 10:00, Sam Poe <sam@x.test>\nwrote:\n> Hi", "Yes!\n-----Original Message-----\nFrom: Sam", "Yes!\n> Hi Ann"):
             self.assertEqual(mail.said(self.incoming(text)), "Yes!", text)
         self.assertEqual(mail.said(self.incoming('<div>Yes!<br></div><div class="gmail_quote">Hi</div>', "html")), "Yes!")
+
+    def test_whether_it_is_safe_to_send_again(self):
+        def send(sign_in=None, take=None, leave=None):
+            s = mock.Mock(login=mock.Mock(side_effect=sign_in), send_message=mock.Mock(side_effect=take), quit=mock.Mock(side_effect=leave))
+            with mock.patch.object(mail.smtplib, "SMTP_SSL", return_value=s):
+                try:
+                    return mail.send({"Message-ID": "<sent1>"}, "sam@x.test", "p")
+                except RuntimeError as e:
+                    return type(e).__name__, str(e)
+        gone, busy, refused = mail.smtplib.SMTPServerDisconnected("gone"), mail.smtplib.SMTPDataError(421, b"Try later"), mail.smtplib.SMTPDataError(550, b"Daily limit")
+        login = mail.smtplib.SMTPAuthenticationError
+        self.assertEqual((send(), send(leave=gone), send(leave=TimeoutError())), ("<sent1>",) * 3)  # a bad goodbye does not take the email back
+        self.assertEqual([send(**x)[0] for x in ({"sign_in": gone}, {"sign_in": TimeoutError()}, {"sign_in": login(454, b"")}, {"take": busy})], ["Unreachable"] * 4)
+        self.assertEqual([send(**x)[0] for x in ({"sign_in": login(535, b"")}, {"take": refused}, {"take": gone}, {"take": TimeoutError()})], ["RuntimeError"] * 4)
+        self.assertIn("Daily limit", send(take=refused)[1])
+        self.assertIn("Look in your Sent folder", send(take=gone)[1])
+        with mock.patch.object(mail.smtplib, "SMTP_SSL", side_effect=OSError):
+            self.assertRaises(mail.Unreachable, mail.send, {}, "sam@x.test", "p")
 
     def test_a_follow_up_stays_in_the_thread(self):
         m = mail.build(("Sam Poe", "sam@x.test"), "ann@acme.test", "Re: Hello", "1 < 2\nBye", ["<a>", "<b>"])

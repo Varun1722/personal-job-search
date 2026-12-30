@@ -177,36 +177,54 @@ def clean(changes: dict) -> dict:
 def update(ids: list[str], changes: dict) -> None:
     changes = clean(changes)
     with changing() as have:
-        for r in [find(have, i) for i in ids]:
+        picked = [find(have, i) for i in ids]
+        if changes.keys() & {"draft", "contact"} and any(r.get("later") for r in picked):  # what goes out is what you saw when you scheduled it
+            raise ValueError("This email is scheduled. Take it off the schedule first.")
+        for r in picked:
             _move(r, changes)
             r |= changes | {"updated": stamp()}
 
 
 def _move(r: dict, changes: dict) -> None:
-    """What a new stage brings with it. Taking a move back within two minutes leaves no trace."""
+    """What a change brings with it. Taking a move back within two minutes leaves no trace."""
     stage, now = changes.get("stage", r["stage"]), datetime.now()
+    if changes.get("skip"):
+        r["later"] = None
+    if stage != r["stage"] or changes.get("skip") or changes.get("remind"):
+        r["missed"] = None
     if stage == r["stage"]:
         return
     last = r["log"][-1] if r["log"] else {}
     if last.get("was") == stage and (now - datetime.fromisoformat(last["at"])).total_seconds() < 120:
         r["log"].pop()
+        r["later"] = r.get("later") or last.get("later")
         if last["what"] == "Applied":
             r["applied"] = None
     else:
         r["log"].append({"at": stamp(), "what": stage, "was": r["stage"]})
         if stage == "Applied":
             r["applied"] = stamp()
+        if r.get("later") and GROUPS.get(stage) not in ("new", "apply", "waiting"):  # they answered, or you are done with them
+            r["log"][-1]["later"], r["later"] = r["later"], None
         r["remind"] = None  # an interview date means nothing once there is an offer
     r["unread"] = stage == "Replied"
+
+
+def plan(id: str, later: dict | None, **more) -> None:
+    """Put the email of this entry on the schedule, or take it off. `later` holds when it goes out, when you decided that, and whether your resume goes along."""
+    with changing() as have:
+        find(have, id).update({"later": later, "missed": None, "updated": stamp()} | more)
 
 
 def record_sent(id: str, subject: str, body: str, how: str, message_id: str = "") -> None:
     with changing() as have:
         r = find(have, id)
-        who = r["contact"].get("name") or r["contact"].get("email") or "them"
+        who, made = r["contact"].get("name") or r["contact"].get("email") or "them", (r.get("later") or {}).get("made")
         r["log"].append({"at": stamp(), "what": f"Follow-up {len(r['sent'])} to {who}" if r["sent"] else f"Wrote to {who}"})
-        r["sent"].append({"at": stamp(), "to": r["contact"].get("email") or r["contact"].get("profile", ""), "subject": subject, "body": body, "how": how, "id": message_id})
-        r |= {"draft": None, "remind": None, "updated": stamp(), "stage": "Contacted" if r["stage"] in ("Found", "To apply", "No answer") else r["stage"]}
+        r["sent"].append({"at": stamp(), "to": r["contact"].get("email") or r["contact"].get("profile", ""), "subject": subject, "body": body, "how": how, "id": message_id}
+                         | ({"made": made} if made else {}))
+        r |= {"draft": None, "remind": None, "later": None, "missed": None, "updated": stamp(),
+              "stage": "Contacted" if r["stage"] in ("Found", "To apply", "No answer") else r["stage"]}
 
 
 def take_answers(messages: list[dict]) -> int:
@@ -237,6 +255,9 @@ def take_answers(messages: list[dict]) -> int:
                 if GROUPS.get(r["stage"]) != "talking":
                     r["stage"] = "Replied"
                 r["log"].append({"at": now, "what": f"{who} answered"})
+            if r.get("later") and m["kind"] != "away":
+                r["later"] = None
+                r["log"].append({"at": now, "what": "Cancelled the scheduled email"})
             r["updated"] = now
     return answered
 
@@ -244,7 +265,8 @@ def take_answers(messages: list[dict]) -> int:
 # ---------------- what it means today ----------------
 
 def when(on: str, today: date) -> str:
-    day, clock = date.fromisoformat(on[:10]), f" at {on[11:16]}" if len(on) > 10 else ""
+    day, hour = date.fromisoformat(on[:10]), int(on[11:13] or 0)
+    clock = f" at {hour % 12 or 12}:{on[14:16]} {'AM' if hour < 12 else 'PM'}" if len(on) > 10 else ""
     near = {0: "today", 1: "tomorrow", -1: "yesterday"}.get((day - today).days)
     return (near or f"{day.day} {day:%b}") + clock
 
@@ -258,6 +280,10 @@ def next_step(r: dict, today: date, follow_ups: bool = True) -> tuple[str, str, 
     """(kind, text, whether it waits for you). The page and the command line show the same."""
     if r["unread"]:
         return "answer", "Answer them", True
+    if r.get("later"):
+        return "scheduled", "Going out now" if r["later"].get("started") else f"Goes out {when(r['later']['on'], today)}", False
+    if r.get("missed"):
+        return "missed", "Was not sent", True
     if r["remind"]:
         on, what = r["remind"]["on"], r["remind"]["what"]
         left = (date.fromisoformat(on[:10]) - today).days
@@ -338,8 +364,8 @@ def fit(r: dict, q: dict, cfg: dict, today: date) -> tuple[int | None, list]:
 
 
 def _wrote(have: list[dict]) -> dict[str, dict]:
-    """{address: the row in which you wrote to it}."""
-    return {s["to"].lower(): r for r in have for s in r["sent"]}
+    """{address: the row in which you wrote to it, or scheduled an email to it}."""
+    return {r["contact"]["email"].lower(): r for r in have if r.get("later")} | {s["to"].lower(): r for r in have for s in r["sent"]}
 
 
 def best_first(r: dict) -> tuple:
@@ -350,28 +376,32 @@ def best_first(r: dict) -> tuple:
 def view(q: dict, you: dict) -> dict:
     """Every row with its fit, its next step and its group, and how today is going."""
     have, today = rows(), date.today()
-    cfg, wrote = finder.jobber_cfg(q, {q["currency"]: 1}), _wrote(have)
-    out = []
+    cfg, wrote, day = finder.jobber_cfg(q, {q["currency"]: 1}), _wrote(have), today.isoformat()
+    out, sent, planned, decided = [], 0, 0, 0
     for r in have:
         kind, text, due = next_step(r, today, you["follow_ups"])
         if kind == "send" and (r["contact"]["email"].lower() in wrote):
             kind, text = "apply", "Already wrote to them"
         out.append(r | {"fit": fit(r, q, cfg, today)[0], "next": {"kind": kind, "text": text}, "due": due, "written": bool(r["draft"])})
-    day = today.isoformat()
-    sent = sum((r.get("applied") or "").startswith(day) or bool(r["sent"]) and r["sent"][0]["at"].startswith(day) for r in have)
+        first, applied = r["sent"][0] if r["sent"] else r.get("later") or {}, (r.get("applied") or "").startswith(day)
+        sent += applied or first.get("at", "").startswith(day)
+        planned += not r["sent"] and first.get("made", "").startswith(day)
+        # What is left for today counts by the day you pressed the button: 20 emails that go out at 8 by themselves are yesterday's work.
+        decided += applied or (first.get("made") or first.get("at", "")).startswith(day)
+    left = max(0, you["goal"] - decided)
     written = sorted((r for r in out if r["next"]["text"] == "Email written"), key=lambda r: (not r["due"], best_first(r)))
     if you["one_line"] or you["proudest"]:  # the best ones, as many as are left for today: the others wait, so that the list stays short
         best = {}
         for r in written:
             best.setdefault(r["contact"]["email"].lower(), r)  # two jobs with the same person make one email
-        for r in list(best.values())[:max(0, you["goal"] - sent)]:
+        for r in list(best.values())[:left]:
             r["next"]["text"], r["due"] = "Ready to send", True
     else:  # nothing to say about you yet
         for r in written:
             r["next"]["text"] = "Write an email"
     for r in out:
-        r["group"] = "needs" if r["due"] else GROUPS.get(r["stage"], "closed")
-    return {"rows": out, "today": {"goal": you["goal"], "sent": sent, "ready": sum(r["next"]["text"] == "Ready to send" for r in out)}}
+        r["group"] = "needs" if r["due"] else "scheduled" if r["next"]["kind"] == "scheduled" else GROUPS.get(r["stage"], "closed")
+    return {"rows": out, "today": {"goal": you["goal"], "sent": sent, "planned": planned, "left": left, "ready": sum(r["next"]["text"] == "Ready to send" for r in out)}}
 
 
 def light(r: dict) -> dict:
@@ -385,4 +415,5 @@ def details(id: str, q: dict) -> dict:
     same = [{k: o[k] for k in ("id", "role", "stage")} for o in have if o is not r and finder.plain(o["company"]) == finder.plain(r["company"])]
     earlier = _wrote([o for o in have if o is not r]).get((r["contact"].get("email") or "-").lower())
     return r | {"why": fit(r, q, finder.jobber_cfg(q, {q["currency"]: 1}), today)[1], "same_company": same,
-                "wrote_before": earlier and {"id": earlier["id"], "company": earlier["company"], "role": earlier["role"], "at": earlier["sent"][0]["at"]}}
+                "wrote_before": earlier and {"id": earlier["id"], "company": earlier["company"], "role": earlier["role"], "planned": not earlier["sent"],
+                                             "at": earlier["sent"][0]["at"] if earlier["sent"] else earlier["later"]["on"]}}
