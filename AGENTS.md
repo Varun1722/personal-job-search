@@ -44,17 +44,19 @@ Use your own scheduler. Save this as the scheduled prompt, with the person's ans
 
 ## Find researchers and write to them
 
-1. Ask what they are researching, what they want to find out, and what they have made that they can link to.
-2. Run the command. Use the words that papers use, and try a second wording if the papers do not fit. It takes about 5 minutes, because the paper sites ask programs to wait between papers. People with an address come first, best match first. Running it again looks through more papers for the others.
-3. Suggest who to write to: one or two people per paper, first authors before last authors. First authors did the work and are usually easier to reach.
+1. Ask what they are researching, whom they want to reach, and what they have made that they can link to.
+2. Run the command. `--who student`, `--who professor` or `--who company` finds only that kind of researcher. Use the words that papers use, and try a second wording if the papers do not fit. It takes about 5 minutes, because the paper sites ask programs to wait between papers. People with an address come first, best match first. Running it again looks through more papers for the others.
+3. Suggest who to write to: one or two people per paper, first authors before last authors. First authors did the work and are usually easier to reach. The label behind a name comes from their papers alone, so say "probably", and never mention it in an email.
 4. If someone has no address, look on their own page or their university's page. Never guess an address, and do not take one from GitHub, which forbids it.
-5. Write about the paper the address is printed on. Different people share a name, so use another paper only after you made sure it is by the same person. Read the paper before you draft. Then write one email per person, under 150 words:
+5. Write about the first paper in the list under their name: it is one they led, if there is one. The papers there share an author or a workplace, so they are by one person. Different people share a name, so use any other paper only after you made sure of that. Give the person the link and tell them what the paper says. Then ask what they found interesting in it, and which ideas or questions of their own they have. Write one email per person, under 150 words:
    - a subject that names the paper or the topic;
    - a greeting with their name;
-   - one specific thing in their paper, and why it matters for this person's work;
+   - what this person found interesting in the paper;
+   - their own ideas or questions about it;
    - who this person is and what they are working on, in one sentence, with a link to something they made;
-   - one question that can be answered in two or three sentences.
-6. Do not invent results, skills or praise. Show the draft and ask the person to put it in their own words, because researchers notice emails that an AI wrote. They send it themselves. If there is no answer after a week, one reminder in new words, then stop.
+   - whether they would like to talk for a few minutes, or to answer by email.
+6. Do not invent results, skills, praise or ideas. Show the draft and ask the person to put it in their own words, because researchers notice emails that an AI wrote. They send it themselves. If there is no answer after a week, one reminder in new words, then stop.
+7. On the person's own computer, `add` puts a researcher into the pipeline, with the fields `company` for the workplace, `contact`, `paper`, and `liked` and `ideas` for what they told you.
 
 ## Always
 

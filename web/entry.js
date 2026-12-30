@@ -1,7 +1,7 @@
 // Everything about one application: what to do now, who to write to, the job, your notes and what happened so far.
-import { ago, api, attempt, copy, day, dialog, field, fill, go, grows, h, icon, iconButton, inDays, initial, menu, moment, outside, rightNow, spinner, toast } from './ui.js';
+import { ago, api, attempt, copy, day, dialog, field, fill, go, grows, h, icon, iconButton, inDays, initial, menu, moment, outside, paper, rightNow, spinner, toast } from './ui.js';
 import { S, refresh } from './state.js';
-import { COLOR, advance, autosave, change, flush, isWorking, logoOf, move, open, readyOnes, redraw, research } from './pipeline.js';
+import { COLOR, advance, autosave, change, flush, isWorking, logoOf, move, open, readyOnes, redraw, research, titleOf } from './pipeline.js';
 
 const card = (title, ...kids) => h('section', { class: 'card' }, title && h('h3', null, title), ...kids);
 const button = (kind, label, onclick, props) => h('button', { type: 'button', class: kind, onclick: attempt(onclick), ...props }, label);
@@ -16,21 +16,22 @@ const GAP = /\[[A-Za-z][^\]\n]{2,}\](?!\()/;  // a part of a draft that only you
 export function drawEntry(r, { write } = {}) {
   const doing = isWorking(r.id), early = ['Found', 'To apply'].includes(r.stage), closed = r.group === 'closed';
   const writes = !doing && reachable(r) && (write || r.later || r.missed || r.next.kind === 'follow' || (early && !r.skip && !r.sent.length && r.contact.email));
+  const mail = writes && mailCard(r), theirs = r.paper && paperCard(r, mail ? async () => mail.show((await api('entry?id=' + r.id)).draft) : null), read = mail && isOpen(r);
   return [
     h('div', { class: 'title' }, logoOf(r), h('div', { class: 'grow' },
-      h('h2', null, r.company, h('span', { class: 'chip ' + COLOR[r.stage] }, r.stage)),
-      h('p', null, r.role && h('span', null, r.role), r.site && outside(`https://${r.site}`, r.site, icon('out', 12)), r.url && outside(r.url, 'Job ad', icon('out', 12)), button('link', 'Edit', () => editDetails(r))))),
+      h('h2', null, titleOf(r), h('span', { class: 'chip ' + COLOR[r.stage] }, r.stage)),
+      h('p', null, titleOf(r) !== r.company && h('span', null, r.company), r.role && h('span', null, r.role), r.site && outside(`https://${r.site}`, r.site, icon('out', 12)), r.url && outside(r.url, 'Job ad', icon('out', 12)), button('link', 'Edit', () => editDetails(r))))),
     doing && card(null, spinner(doing)),
     r.remind && r.stage !== 'Interview' && (r.remind.what || r.next.kind === 'remind') && card(null, h('div', { class: 'row' }, icon('clock'), h('span', { class: 'grow' }, `${r.remind.what || 'Put off until'} ${day(r.remind.on)}`), button('link', 'Change', () => pickDate(r)), button('link', r.remind.what ? 'Done' : 'Bring it back', () => change(r.id, { remind: null })))),
     r.unread ? answerCard(r) : r.stage === 'Interview' ? interviewCard(r) : r.stage === 'Offer' ? offerCard(r) : null,
-    writes && mailCard(r),
+    read && theirs, mail,
     r.next.kind === 'contact' && !doing && !writes && contactCard(r),
     early && !doing && !writes && applyCard(r),
     early && writes && r.url && card('Or apply on their site', h('div', { class: 'actions' }, applyButtons(r).slice(0, 2))),
     ['Applied', 'Contacted', 'Replied'].includes(r.stage) && !r.unread && !writes && waitCard(r),
     closed && card(null, h('div', { class: 'row' }, h('span', { class: 'grow soft' }, 'This one is closed.'), button('plain', 'Open it again', () => move([r.id], 'To apply')))),
     !doing && !closed && !r.contact.email && !writes && r.next.kind !== 'contact' && contactCard(r),
-    jobCard(r), r.why.length > 0 && card(h('span', null, `Fit: ${r.fit} of 100`), h('ul', { class: 'why' }, r.why.map(([good, text]) => h('li', { class: good === null ? null : good ? 'yes' : 'no' }, icon(good === null ? 'minus' : good ? 'check' : 'close', 13), text)))),
+    !read && theirs, jobCard(r), r.why.length > 0 && card(h('span', null, `Fit: ${r.fit} of 100`), h('ul', { class: 'why' }, r.why.map(([good, text]) => h('li', { class: good === null ? null : good ? 'yes' : 'no' }, icon(good === null ? 'minus' : good ? 'check' : 'close', 13), text)))),
     notesCard(r), historyCard(r),
   ];
 }
@@ -54,7 +55,7 @@ const applyCard = (r) => card(r.stage === 'Found' ? 'Is this one for you?' : 'Ap
   h('div', { class: 'actions' }, applyButtons(r), r.stage === 'Found' && button('ghost', 'Keep for later', () => move([r.id], 'To apply', { goOn: true })), r.skip && reachable(r) && button('ghost', 'Write to ' + nameOf(r), () => redraw(r.id, { write: true }))));
 
 function waitCard(r) {
-  const last = r.sent.at(-1), more = reachable(r) && r.sent.length < 3;
+  const last = r.sent.at(-1), more = reachable(r) && r.sent.length < (r.paper ? 2 : 3);
   return card(r.next.text, h('p', { class: 'long' }, last ? `You wrote to ${nameOf(r)} ${ago(last.at) === 'now' ? 'just now' : ago(last.at)}.` : r.applied ? `You applied on ${day(r.applied, true)}.` : r.stage === 'Replied' ? 'You answered. Now it is their turn.' : 'You have not noted when you applied.',
     r.sent.length && r.sent.length < 3 && r.next.text.startsWith('Follow up') ? ' If nobody answers, the follow-up is ready for you that day.' : ''),
   h('div', { class: 'actions' }, button('plain', 'They answered', () => change(r.id, { stage: 'Replied', unread: true })), more && button('ghost', last ? 'Write again now' : `Write to ${nameOf(r)}`, () => redraw(r.id, { write: true })), laterButton(r, 'Check back'),
@@ -78,6 +79,26 @@ const offerCard = (r) => card('You have an offer', h('p', { class: 'long' }, 'We
 
 // ---------------- writing ----------------
 
+const isOpen = (r) => !r.sent.length && !r.later;  // the first email can still become a different one
+
+// What the email to a researcher is built from: their paper, what you found interesting in it, and your own ideas. `retell` shows them in the email while you type.
+function paperCard(r, retell) {
+  const all = r.papers ?? [], now = all.find((x) => x.url === r.paper.url) ?? r.paper, more = all.filter((x) => x !== now);
+  const box = (name, label, placeholder) => {
+    const area = grows(h('textarea', { class: 'notes', value: r[name] ?? '', placeholder }));
+    autosave(area, r.id, () => ({ [name]: area.value }), retell);
+    return h('label', { class: 'field' }, label, area);
+  };
+  const instead = async (x) => {
+    await change(r.id, { paper: x, about: x.about, draft: null });
+    toast('The email is about this paper now', { label: 'Undo', act: attempt(() => change(r.id, { paper: r.paper, about: r.about, draft: r.written ? r.draft : null })) });
+  };
+  return card(isOpen(r) ? 'Read it first' : 'Their paper', paper(now), r.about && long(r.about),
+    more.length > 0 && h('details', null, h('summary', null, `${more.length} more by them`), more.map((x) => h('div', { class: 'row' }, h('div', { class: 'grow' }, paper(x)), isOpen(r) && button('ghost small', 'Write about this', () => instead(x))))),
+    box('liked', 'What did you find interesting in it?', 'I liked that you …'), box('ideas', 'Your own ideas or questions', 'I wonder if it also works for … In my own project I …'),
+    isOpen(r) && h('p', { class: 'soft small' }, !r.written ? 'The email is built from these two. Write them the way you would say them.' : S.setup.writer && `After a change here, press “Write with ${S.setup.writer}” again.`));
+}
+
 const inGmail = (search) => 'https://mail.google.com/mail/u/0/#search/' + encodeURIComponent(search);
 const link = (to, text) => `https://mail.google.com/mail/?${new URLSearchParams({ view: 'cm', fs: 1, to, su: text.subject, body: text.body })}`.replaceAll('+', '%20');
 const mailto = (to, text) => `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(text.subject)}&body=${encodeURIComponent(text.body)}`;
@@ -96,15 +117,15 @@ function mailCard(r) {
   const ready = readyOnes(), at = ready.findIndex((x) => x.id === r.id);
   // A scheduled email cannot be changed here: what goes out is what you saw when you scheduled it.
   const subject = h('input', { id: 'subject', value: r.draft.subject, maxLength: 300, readOnly: !!later }), body = grows(h('textarea', { value: r.draft.body, 'aria-label': 'The message', spellcheck: true, readOnly: !!later }));
-  const text = () => ({ subject: subject.value.trim(), body: body.value.trim() }), count = h('span'), saved = h('span', { role: 'status' });
+  const text = () => ({ subject: subject.value.trim(), body: body.value.trim() }), count = h('span'), saved = h('span', { role: 'status' }), most = r.paper ? 150 : 125;
   const counted = () => {
     const words = body.value.trim().split(/\s+/).filter(Boolean).length;
-    count.textContent = how === 'linkedin' ? `${body.value.length} characters, an invitation has room for 200 to 300` : `${words} words${words > 125 && !n ? ', under 125 gets more answers' : ''}`;
+    count.textContent = how === 'linkedin' ? `${body.value.length} characters, an invitation has room for 200 to 300` : `${words} words${words > most && !n ? `, under ${most} gets more answers` : ''}`;
   };
   counted(); body.addEventListener('input', counted);
   for (const input of [subject, body]) { autosave(input, r.id, () => ({ draft: text() }), () => { saved.textContent = 'Saved'; }); input.addEventListener('input', () => { saved.textContent = ''; }); }
 
-  let attach = later ? later.attach : me.attach && !!me.resume;
+  let attach = later ? later.attach : me.attach && !!me.resume && !r.paper;  // with a resume, a question about a paper reads like an application
   const resume = how === 'gmail' && (!later || attach) && h('button', { type: 'button', class: attach && 'on', disabled: !!later, 'aria-pressed': String(attach), onclick() {
     if (!me.resume) return go('you');
     attach = !attach; resume.className = attach ? 'on' : ''; resume.ariaPressed = attach; resume.replaceChildren(icon(attach ? 'check' : 'plus', 12), attach ? me.resume.name : 'Attach resume');
@@ -181,8 +202,9 @@ function mailCard(r) {
     window.open('https://www.allegrow.co/email-verifier', '_blank', 'noopener');
   }, { title: 'A free checker that can often tell. It only lets people in, so this app cannot ask it for you.' });
   const from = r.contact.from, source = !r.contact.email ? null : /^https?:/.test(from) && URL.canParse(from) ? outside(from, `${r.contact.checked === false ? 'Said to be' : 'Printed'} on ${new URL(from).hostname.replace('www.', '')}`, icon('out', 11)) : from ? `From ${from}` : null;
-  return h('section', { class: 'card mail', 'aria-label': 'Message' },
-    h('header', null, h('b', { class: 'at' }, later ? [icon('clock', 14), `Goes out ${moment(later.on)}`] : how === 'linkedin' ? 'LinkedIn message' : n ? `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
+  const show = (draft) => { subject.value = draft.subject; body.value = draft.body; body.fit(); counted(); };
+  return Object.assign(h('section', { class: 'card mail', 'aria-label': 'Message' },
+    h('header', null, h('b', { class: 'at' }, later ? [icon('clock', 14), `Goes out ${moment(later.on)}`] : how === 'linkedin' ? 'LinkedIn message' : n ? r.paper ? 'Reminder' : `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
     r.missed && h('p', { class: 'warn' }, r.missed),
     h('div', { class: 'line' }, h('span', null, 'From'), setup.gmail && how === 'gmail' ? h('span', { class: 'cut' }, setup.gmail) : how === 'linkedin' ? 'Your LinkedIn' : h('span', null, 'Your own mailbox. ', h('a', { class: 'link', href: '/?page=settings', 'data-go': 'settings' }, 'Connect Gmail'), ' to send or schedule from here')),
     h('div', { class: 'line' }, h('span', null, 'To'), h('div', { class: 'address grow' }, to, h('span', { class: 'soft small' }, r.contact.name && r.contact.email),
@@ -193,7 +215,7 @@ function mailCard(r) {
     r.contact.email && doubt && !later && h('p', { class: 'warn' }, r.contact.from ? 'The AI named this address, but this app could not see it on the page. Look yourself first. ' : 'This app could not confirm this address, so it may not exist. ', check, ' · ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true, from: r.contact.from || 'you', note: '' } }))),
     h('div', { class: 'under' }, helper, resume, source, h('span', { class: 'grow' }), saved, count),
     later && h('p', { class: 'warn soft' }, 'It goes out from this computer, so leave it on with Job Finder running. If it is off then, the email goes out when it is back. If that is hours later, it waits here for you.'),
-    foot);
+    foot), { show });
 }
 
 // ---------------- who to write to ----------------
@@ -218,12 +240,16 @@ async save(given) {
 
 // ---------------- the rest ----------------
 
+function long(text) {
+  const all = h('p', { class: 'long short' }, text);
+  return [all, text.length > 330 && button('link small', 'Show all', (e) => { e.target.textContent = all.classList.toggle('short') ? 'Show all' : 'Show less'; })];
+}
+
 function jobCard(r) {
-  const facts = [['Place', r.location], ['Pay', r.pay], ['Experience', r.experience && `${r.experience} years`], ['Posted', r.posted && day(r.posted, true)], ['Found on', r.source], ['Check', r.hints], ['Applied', r.applied && day(r.applied, true)],
-    ['Paper', r.paper && outside(r.paper.url, r.paper.title)]].filter(([, v]) => v);
-  const about = r.about && h('p', { class: 'long short' }, r.about);
+  const facts = [['Place', r.location], ['Pay', r.pay], ['Experience', r.experience && `${r.experience} years`], ['Posted', r.posted && day(r.posted, true)], ['Found on', r.source], ['Check', r.hints], ['Applied', r.applied && day(r.applied, true)]].filter(([, v]) => v);
+  const about = r.about && !r.paper && long(r.about);
   return (facts.length || about || r.same_company.length) ? card(r.paper ? 'The person' : r.role ? 'The job' : 'The company', h('dl', { class: 'facts' }, facts.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
-    about, about && r.about.length > 330 && button('link small', 'Show all', (e) => { e.target.textContent = about.classList.toggle('short') ? 'Show all' : 'Show less'; }),
+    about,
     r.same_company.length > 0 && h('p', { class: 'soft small' }, `Also at ${r.company}: `, r.same_company.flatMap((o, i) => [i > 0 && ', ', button('link', `${o.role || 'the company'} (${o.stage})`, () => open(o.id))]))) : null;
 }
 

@@ -1,5 +1,5 @@
 // Finding jobs, and finding the people who research a topic. What is found goes into the pipeline.
-import { $, ago, api, attempt, copy, field, fill, go, grows, h, icon, outside, spinner, toast } from './ui.js';
+import { $, ago, api, attempt, copy, field, fill, go, grows, h, icon, outside, paper, spinner, toast } from './ui.js';
 import { S, begin, refresh, saveYou } from './state.js';
 
 const list = (text) => text.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
@@ -117,16 +117,22 @@ const sites = (sources = {}) => h('ul', { style: 'margin-top: 10px' }, Object.en
 
 // ---------------- researchers ----------------
 
+const KINDS = { student: ['PhD students and postdocs', 'blue', 'They come first on a paper, because they did the work. The easiest to reach.'],
+  professor: ['Professors and group leads', 'purple', 'They come last on a paper, and get far more email.'], company: ['People at companies', 'orange', 'Their paper names a company as their workplace.'] };
+
 function researchers() {
-  const form = h('form', { async onsubmit(e) { e.preventDefault(); await attempt(() => begin('people', { topic: form.topic.value, years: form.years.value }))(); } },
+  const form = h('form', { async onsubmit(e) { e.preventDefault(); await attempt(() => begin('people', { topic: form.topic.value, years: form.years.value, who: form.who.value }))(); } },
     field('What are you researching?', 'topic', { required: true, placeholder: 'LLM inference', value: people?.topic ?? '' }),
-    h('div', { class: 'row', style: 'align-items: end; margin-top: 12px' }, field('Papers from the last', 'years', { value: '2', options: [['1', 'year'], ['2', '2 years'], ['5', '5 years']] }), h('button', { class: 'main', id: 'run', style: 'height: 44px' }, 'Find researchers')));
+    h('div', { class: 'row', style: 'align-items: end; margin-top: 12px; flex-wrap: wrap' }, field('Who you want to reach', 'who', { options: [['', 'Anyone'], ...Object.entries(KINDS).map(([k, [name]]) => [k, name])] }),
+      field('Papers from the last', 'years', { value: '2', options: [['1', 'year'], ['2', '2 years'], ['5', '5 years']] }), h('button', { class: 'main', id: 'run', style: 'height: 44px' }, 'Find researchers')));
   setTimeout(loadPeople);
   return [h('div', null, h('section', { class: 'card' }, form, h('div', { id: 'state' })), h('section', { class: 'card rows', id: 'people', hidden: true })),
-    h('div', null, h('section', { class: 'card' }, h('header', null, icon('help'), h('h2', null, 'How to get an answer')), h('ol', { class: 'tips' },
-      h('li', null, 'Write to first authors before professors. They did the work on the paper and are easier to reach.'),
+    h('div', null, h('section', { class: 'card' }, h('header', null, icon('person'), h('h2', null, 'Who you will find')), h('ul', { class: 'tips' },
+      Object.values(KINDS).map(([name, color, about]) => h('li', null, h('span', { class: 'chip ' + color }, name), h('br'), about))), h('p', { class: 'small soft' }, 'This comes from their papers, so take it as a good guess.')),
+    h('section', { class: 'card' }, h('header', null, icon('help'), h('h2', null, 'How to get an answer')), h('ol', { class: 'tips' },
+      h('li', null, 'Read the paper first. Then say what you found interesting in it, and what your own idea or question is. Nobody else can write that part.'),
       h('li', null, 'Greet them by name. In a ', outside('https://doi.org/10.31235/osf.io/cvtna', 'test with 20,000 scientists'), ' that got a third more answers than “Dear colleague”.'),
-      h('li', null, 'Name one specific thing in their paper, and ask one question they can answer in a few minutes. Stay under 150 words.'),
+      h('li', null, 'Ask for a short talk, and say that an answer by email is fine too. Stay under 150 words.'),
       h('li', null, 'Link something you made. It shows that this email did not go to a hundred people.'),
       h('li', null, 'No answer after a week: one reminder in new words, then stop. ', outside('https://www.eugenevinitsky.com/posts/coldemails/', 'One answer in ten'), ' is normal at the start.'))))];
 }
@@ -144,14 +150,17 @@ function drawPeople() {
   box.hidden = false;
   fill(box, h('header', null, icon('person'), h('h2', null, people.people.length ? `${people.people.length} people who publish on ${people.topic}` : `Nobody found for ${people.topic}`)),
     h('p', { style: 'margin-bottom: 16px' }, people.people.length ? `${n} of them print an address on a paper. They come first. Search again to look through more papers for the others.` : 'Try fewer or more common words.'),
-    people.people.map((p) => h('div', { class: 'person' }, h('b', null, p.name), (p.where || p.country) && h('span', { class: 'soft' }, `, ${[p.where, nameOf(p.country)].filter(Boolean).join(', ')}`),
-      p.papers.map((x) => h('p', null, `${x.role[0].toUpperCase()}${x.role.slice(1)}, ${x.date.slice(0, 7)}: `, outside(x.url, x.title))),
+    people.people.map((p) => h('div', { class: 'person' }, h('div', { class: 'row' }, h('b', null, p.name), p.label && h('span', { class: 'chip ' + (KINDS[p.kind]?.[1] ?? 'gray') }, p.label)),
+      h('p', null, [p.where, nameOf(p.country)].filter(Boolean).join(', ')), p.papers.map((x) => [paper(x), x.did && h('p', { class: 'did' }, x.did)]),
+      h('p', { class: 'more' }, outside(`https://scholar.google.com/scholar?q=${encodeURIComponent(`author:"${p.name}"`)}`, 'All their papers on Google Scholar', icon('out', 11))),
       p.email ? h('div', { class: 'actions' }, mine.has(p.email.toLowerCase()) ? h('button', { type: 'button', class: 'plain', onclick: () => go('pipeline', mine.get(p.email.toLowerCase())) }, icon('check', 13), 'In your pipeline') : h('button', { type: 'button', class: 'plain', onclick: attempt(() => take(p)) }, 'Write to them'),
         h('p', null, h('span', { style: 'color: var(--ink)' }, p.email), ' ', outside(p.email_from.url, 'printed on this paper', icon('out', 11))))
         : h('p', null, 'No address on the papers read. ', outside('https://www.google.com/search?q=' + encodeURIComponent(`"${p.name}" ${p.where} email`), 'Look for their own page', icon('out', 11))))));
 }
 async function take(p) {
-  const { id } = await api('add', { company: p.where || 'Researcher', role: `Research on ${people.topic}`, location: nameOf(p.country), contact: { name: p.name, role: p.papers[0]?.role, email: p.email, from: p.email_from.url }, paper: p.email_from });
+  const [first] = p.papers;  // one they led, if there is one
+  const { id } = await api('add', { company: p.where || 'Researcher', role: `Research on ${people.topic}`, location: nameOf(p.country), paper: first, papers: p.papers, about: first.about,
+    contact: { name: p.name, role: first.role[0].toUpperCase() + first.role.slice(1), email: p.email, from: p.email_from.url, note: p.label } });
   await refresh();
   go('pipeline', id);
 }

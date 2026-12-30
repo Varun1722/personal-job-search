@@ -1,4 +1,4 @@
-"""Finds the people who publish on a topic, and the email addresses they print on their own papers.
+"""Finds the people who publish on a topic: what kind of researcher they are, their papers, and the email addresses they print on them.
 
 OpenAlex lists the papers, their authors and where they work. An address comes only from a paper: its
 affiliation lines, its arXiv page, or its open copy in Europe PMC. It is used only when it clearly
@@ -7,6 +7,7 @@ belongs to one author. GitHub is left out on purpose: it forbids using profiles 
 from __future__ import annotations
 
 import re
+import textwrap
 import time
 import unicodedata
 from datetime import date, timedelta
@@ -17,6 +18,13 @@ from bs4 import BeautifulSoup
 AGENT = {"User-Agent": "Mozilla/5.0 (compatible; JobFinder/1.0; personal research search)"}
 _GROUP = re.compile(r"\bAI\b|(?i:\b(labs?|team|group|institute|university|consortium|collaboration|inc|research|foundation|project|network|society|cent(er|re))\b)")
 _EMAIL = re.compile(r"[{\[(<]([^{}\[\]()<>@]{2,300})[}\])>]\s*@\s*([\w-]+(?:\.[a-z\d-]+)+)|([\w.+-]+)@([\w-]+(?:\.[a-z\d-]+)+)")
+_NAME = r"(?:(?:first|last|given|family|fore|sur|full|user|your)?[-_]?name|first|last|initials?|vorname|nachname|prenom|nom|nome|cognome)"
+_FORM = re.compile(rf"(?:[a-z][._-])?{_NAME}(?:[._-]?{_NAME})*", re.I)  # "firstname.lastname@x.edu" tells how addresses are built there, it is nobody's
+# "We propose X" says more about a paper than "We find that Y is slow", so the first kind of sentence is looked for first.
+_DID = [re.compile(r"\b(we|(this|our) (paper|work|study|article|survey|thesis|tutorial|report|system|approach|method))\b.*?\b(" + verbs + ")", re.I) for verbs in (
+    "propos|present|introduc|develop|design|buil[dt]|creat|releas|describ|survey|review|provid|offer",
+    "show|demonstrat|find|found|stud|investigat|analy|explor|evaluat|benchmark|characteri|argue|identif|examin|address|compar|discuss|cover")]
+KINDS = {"student": "Probably a PhD student or postdoc", "professor": "Probably a professor or group lead", "company": "Works at a company", "": "Co-author"}
 
 
 def papers(topic: str, years: int, key: str = "") -> list[dict]:
@@ -24,23 +32,40 @@ def papers(topic: str, years: int, key: str = "") -> list[dict]:
     since = date.today() - timedelta(days=365 * years)
     r = requests.get("https://api.openalex.org/works", headers=AGENT, timeout=60, params={
         "search": topic, "filter": f"from_publication_date:{since},is_retracted:false", "per_page": 200,
-        "select": "id,title,publication_date,authorships,locations,ids", **({"api_key": key} if key else {})})
+        "select": "id,title,publication_date,authorships,locations,ids,abstract_inverted_index", **({"api_key": key} if key else {})})
     if r.status_code == 429:
         raise RuntimeError("OpenAlex's free searches for this network are used up for today. A free key from openalex.org gives you your own: "
-                           "add it under Connections, or set OPENALEX_KEY.")
+                           "add it in Settings, or set OPENALEX_KEY.")
     r.raise_for_status()
     out: dict[str, dict] = {}
     for w in r.json()["results"]:
         links = [x.get("landing_page_url") or "" for x in w["locations"]]
         arxiv = next((m[1] for x in links if (m := re.search(r"arxiv\.org/abs/(\d{4}\.\d{4,5})", x))), None)
         pmc = re.search(r"\d+", (w["ids"].get("pmcid") or "").rsplit("/", 1)[-1])
-        title = " ".join(re.sub(r"<[^>]+>", "", w["title"] or "Untitled").split())
-        paper = out.setdefault(title.lower(), {"id": w["id"], "title": title, "date": w["publication_date"], "arxiv": arxiv, "pmc": pmc and pmc[0],
-                                               "url": f"https://arxiv.org/abs/{arxiv}" if arxiv else next(filter(None, links), w["id"]),
-                                               "authors": [_author(a, w["id"]) for a in w["authorships"]]})
-        if paper["id"] != w["id"]:  # the same paper listed twice, often once per place it can be read
-            paper["arxiv"], paper["pmc"] = paper["arxiv"] or arxiv, paper["pmc"] or (pmc and pmc[0])
+        title = re.sub(r"\s+([:,;])", r"\1", " ".join(re.sub(r"<[^>]+>", "", w["title"] or "Untitled").split()))
+        this = {"id": w["id"], "title": title, "date": w["publication_date"], "arxiv": arxiv, "pmc": pmc and pmc[0], "url": next(filter(None, links), w["id"]),
+                "pdf": next((x["pdf_url"] for x in w["locations"] if x.get("is_oa") and x.get("pdf_url")), ""), "about": _abstract(w.get("abstract_inverted_index")),
+                "authors": [_author(a, w["id"]) for a in w["authorships"]]}
+        paper = out.setdefault(title.lower(), this)
+        for k in ("arxiv", "pmc", "pdf", "about"):  # the same paper listed twice, often once per place it can be read
+            paper[k] = paper[k] or this[k]
+    for paper in out.values():
+        if paper["arxiv"]:  # free to read, other than many journals
+            paper |= {"url": f"https://arxiv.org/abs/{paper['arxiv']}", "pdf": f"https://arxiv.org/pdf/{paper['arxiv']}"}
     return list(out.values())
+
+
+def _abstract(places: dict | None) -> str:
+    """The summary of a paper. OpenAlex gives it as {word: [places]}."""
+    words = {at: word for word, several in (places or {}).items() for at in several}
+    text = re.sub(r"\\[a-z]+\{([^{}]*)\}", r"\1", re.sub(r"<[^>]+>", " ", " ".join(words[at] for at in sorted(words))))
+    return re.sub(r"^(Abstract|ABSTRACT)(\s*[:.—–-]+\s*|\s+(?=[A-Z]))", "", " ".join(text.split()))
+
+
+def did(about: str) -> str:
+    """The sentence of a summary that says what the authors did."""
+    sentences = re.split(r"(?<=[.?!])(?<!e\.g\.)(?<!i\.e\.)(?<! al\.)(?<!vs\.)\s+(?=[A-Z\"“(])", about)
+    return textwrap.shorten(next((s for kind in _DID for s in sentences if kind.search(s)), ""), 300, placeholder=" …")
 
 
 def _author(a: dict, paper: str) -> dict:
@@ -48,37 +73,62 @@ def _author(a: dict, paper: str) -> dict:
     if printed.count(",") == 1 and not re.search(r",\s*(jr|sr|i{2,3}|iv|m\.?d|ph\.?d|[bm]\.?sc)\b", printed, re.I):  # "Doe, Jane"
         printed = " ".join(reversed([p.strip() for p in printed.split(",")]))
     name = printed if re.fullmatch(r"[^\d*†‡§,;:()@]{4,60}", printed) else listed
-    at = (a.get("institutions") or [{}])[0]
-    where = at.get("display_name") or ""
+    places = a.get("institutions") or []
+    at = next((i for i in places if i.get("type") == "education"), places[0] if places else {})  # a student who was an intern lists the company too
+    where = re.sub(r"\s*\([^()]*\)$", "", at.get("display_name") or "")  # "Acme (India)": the country is known anyway
     return {"id": a["author"].get("id") or f"{name}|{where or paper}".lower(),  # OpenAlex could not tell who this is: a name alone can be two people
-            "name": name, "where": where, "country": at.get("country_code") or "", "lines": a.get("raw_affiliation_strings") or []}
+            "name": name, "where": where, "country": at.get("country_code") or "", "type": at.get("type") or "", "places": {i["display_name"] for i in places if i.get("display_name")},
+            "lines": a.get("raw_affiliation_strings") or []}
 
 
 def rank(works: list[dict]) -> list[dict]:
-    """Authors, best match first. First authors count most, then last authors, who usually lead the group."""
-    people: dict[str, dict] = {}
+    """Authors, best match first. First authors count most, then last authors, who usually lead the group. Their own papers come before those they helped on."""
+    listed: dict[str, list[dict]] = {}
     for n, w in enumerate(works):
-        last = len(w["authors"]) - 1
+        last, team = len(w["authors"]) - 1, {a["id"] for a in w["authors"]}
         for i, a in enumerate(w["authors"]):
-            if _GROUP.search(a["name"]):  # "Some Lab" signed the paper
-                continue
-            p = people.setdefault(a["id"], {"id": a["id"], "name": a["name"], "where": "", "country": "", "email": "", "email_from": None, "score": 0, "papers": []})
-            p["score"] += (1 if i == 0 else 0.7 if i == last else 0.25) / (1 + n / 50)
-            role = "only author" if not last else "first author" if i == 0 else "last author" if i == last else "co-author"
-            p["papers"].append({"title": w["title"], "url": w["url"], "date": w["date"], "role": role, "id": w["id"]})
-            if not p["where"]:
-                p["where"], p["country"] = a["where"], a["country"]
-    return sorted(people.values(), key=lambda p: -p["score"])
+            if not _GROUP.search(a["name"]):  # "Some Lab" signed the paper
+                listed.setdefault(a["id"], []).append({
+                    "paper": w, "author": a, "team": team, "points": (1 if i == 0 else 0.7 if i == last else 0.25) / (1 + n / 50),
+                    "role": "only author" if not last else "first author" if i == 0 else "last author" if i == last else "co-author"})
+    people = []
+    for found in listed.values():
+        mine = sorted(_one_person(found), key=lambda x: (x["role"] == "co-author", -x["points"]))
+        at = next((x["author"] for x in mine if x["author"]["where"]), mine[0]["author"])
+        people.append(at | {"name": mine[0]["author"]["name"], "email": "", "email_from": None, "score": sum(x["points"] for x in mine), "papers": mine})
+    return sorted(people, key=lambda p: -p["score"])
+
+
+def _one_person(found: list[dict]) -> list[dict]:
+    """The papers that are surely by one person, because they share another author or a workplace. OpenAlex sometimes takes two people with one name for one."""
+    groups: list[list[dict]] = []
+    for x in found:
+        near, far = [x], []
+        for g in groups:
+            if any(len(x["team"] & y["team"]) > 1 or x["author"]["places"] & y["author"]["places"] for y in g):  # more than one: they are in both themselves
+                near = g + near
+            else:
+                far.append(g)
+        groups = [near, *far]
+    return max(groups, key=lambda g: sum(x["points"] for x in g))
+
+
+def kind(p: dict) -> str:
+    """What someone's papers say about them, a key of KINDS. The first author did the work, the last one usually leads the group."""
+    roles = [x["role"] for x in p["papers"]]
+    last = roles.count("last author")
+    first = len(roles) - last - roles.count("co-author")
+    return "company" if p["type"] == "company" else "professor" if last > first else "student" if first else ""
 
 
 # ---------------- whose address is it ----------------
 
 def emails(text: str) -> list[str]:
-    """Every address in a text. "{ann, bo.li}@x.edu" is two."""
+    """Every address of a person in a text. "{ann, bo.li}@x.edu" is two."""
     out = []
     for m in _EMAIL.finditer(text):
-        names = re.split(r"[,;|/\s]+", m[1].strip()) if m[1] else [m[3]]
-        out += [f"{n.strip('.')}@{(m[2] or m[4]).lower()}" for n in names if n.strip(".")]
+        names = [n.strip(".") for n in (re.split(r"[,;|/\s]+", m[1].strip()) if m[1] else [m[3]])]
+        out += [f"{n}@{(m[2] or m[4]).lower()}" for n in names if n and not _FORM.fullmatch(n)]
     return out
 
 
@@ -173,21 +223,22 @@ def from_pmc(xml: str, names: list[str]) -> dict[int, str]:
 
 # ---------------- the search ----------------
 
-def find(topic: str, years: int = 2, people: int = 20, key: str = "", cache: dict | None = None, log=lambda line: None, most: int = 20) -> list[dict]:
+def find(topic: str, years: int = 2, people: int = 20, key: str = "", cache: dict | None = None, log=lambda line: None, most: int = 20, who: str = "") -> list[dict]:
     """Who publishes on this topic: people with an address first, then best match first. Reads up to `most` papers for addresses.
-    `cache` keeps {paper: {name as printed there: address}} between searches."""
+    `cache` keeps {paper: {name as printed there: address}} between searches. `who` keeps only one of the KINDS."""
     cache = {} if cache is None else cache
     log("Looking up papers")
     works = papers(topic, years, key)
-    top = rank(works)[:people]
-    by_id, person = {w["id"]: w for w in works}, {p["id"]: p for p in top}
+    top = [p for p in rank(works) if who in ("", kind(p))][:people]
+    person = {p["id"]: p for p in top}
 
     def use(w: dict, found: dict[str, str]):
         for a in w["authors"]:
-            if a["name"] in found and (p := person.get(a["id"])) and not p["email"]:
+            p = person.get(a["id"])
+            if p and a["name"] in found and not p["email"] and any(x["paper"] is w for x in p["papers"]):
                 p["email"], p["email_from"] = found[a["name"]], {"title": w["title"], "url": w["url"]}
-                if a["where"]:  # name, workplace and address from one paper: another paper can be by someone with the same name
-                    p["where"], p["country"] = a["where"], a["country"]
+                if a["where"]:  # the workplace that goes with this address
+                    p |= {k: a[k] for k in ("where", "country", "type")}
 
     for w in works:
         names = [a["name"] for a in w["authors"]]
@@ -198,7 +249,7 @@ def find(topic: str, years: int = 2, people: int = 20, key: str = "", cache: dic
 
     tried, ready = set(), 0.0
     for p in top * 2:  # one paper for everyone, then a second one for those still without an address
-        mine = [by_id[x["id"]] for x in sorted(p["papers"], key=lambda x: x["role"] == "co-author")]
+        mine = [x["paper"] for x in p["papers"]]
         w = next((w for w in mine if (w["arxiv"] or w["pmc"]) and w["id"] not in cache and w["id"] not in tried), None)
         if p["email"] or not w or len(tried) == most:
             continue
@@ -214,7 +265,6 @@ def find(topic: str, years: int = 2, people: int = 20, key: str = "", cache: dic
             ready = time.monotonic() + (15 if w["arxiv"] else 10)  # what the robots.txt of arXiv and of Europe PMC ask for
         cache[w["id"]] = {names[i]: e for i, e in found.items()}
         use(w, cache[w["id"]])
-    for p in top:
-        del p["score"], p["id"]
-        p["papers"] = [{k: v for k, v in x.items() if k != "id"} for x in p["papers"][:3]]
-    return sorted(top, key=lambda p: not p["email"])
+    return [{k: p[k] for k in ("name", "where", "country", "email", "email_from")} | {"kind": kind(p), "label": KINDS[kind(p)], "papers": [
+        {k: x["paper"][k] for k in ("title", "url", "pdf", "date", "about")} | {"role": x["role"], "did": did(x["paper"]["about"])} for x in p["papers"][:3]]}
+        for p in sorted(top, key=lambda p: not p["email"])]

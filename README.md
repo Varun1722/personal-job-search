@@ -41,7 +41,7 @@ On Windows, use `pip install uv` and then `uv run app.py` in place of the last l
 A page opens in your browser. It has four parts:
 
 - **Pipeline** is the main one. Every job, company and researcher is in one list, with its stage, the contact, how well it fits and the next step. What needs you today is on top. Open an entry to write, send or schedule an email, follow up, or note what happened.
-- **Find** searches the job sites, or finds researchers. What it finds goes into your pipeline. A job search takes a few minutes, because it reads each site slowly on purpose. This page also writes the 8 a.m. prompt above for you, from your own search.
+- **Find** searches the job sites, or finds [researchers](#writing-to-researchers). The jobs go into your pipeline by themselves, and so does every researcher you choose to write to. A job search takes a few minutes, because it reads each site slowly on purpose. This page also writes the 8 a.m. prompt above for you, from your own search.
 - **You** holds the facts that every email is built on. Start here.
 - **Settings** connects Gmail and Notion, and sets how many new emails you want to send in a day. All of it is optional.
 
@@ -59,11 +59,18 @@ Do you already have a list of applications in Notion? Connect it in Settings and
 - **Schedule** sends an email later, like in Gmail: tomorrow at 8:00 AM, or at any other time. Gmail does not offer this to other apps, so your computer sends it. It must be on then, with Job Finder running. If it was off, the email goes out when it is back, at most 4 hours late. After that it waits for you. For a time when your computer is off, the same menu opens the email in Gmail, where you can schedule it.
 - A follow-up is ready for you after 4 days, and a last one 8 days later. They stop when someone answers, and so does a follow-up that you scheduled.
 
+### Writing to researchers
+
+- Type a topic, and choose whom you want to reach: PhD students and postdocs, professors and group leads, people at companies, or anyone. Everybody gets a label. It comes from their papers: the first author usually did the work, the last one usually leads the group, and the workplace is the one printed there. So it is a good guess, not a fact.
+- You see up to three of their papers on the topic, each with its link, a free PDF if there is one, and the sentence that says what they did. A paper that could be by someone else with the same name is left out.
+- Choose someone, and you get the summary of their paper next to the email. Write down what you found interesting in it, and your own ideas or questions. The email is built from these two and ends by asking for a short talk. An AI improves only the wording. If you leave them empty, it takes one point from the summary and asks a question about it, but it never claims that you have ideas you did not write down.
+- The address is shown only when they printed it on their own paper and it clearly belongs to them. For everyone else you get a link to look for their page.
+- If nobody answers, one reminder is ready after a week. There is no second one.
+
 ## Good to know
 
 - LinkedIn is read as a guest, with the Chrome or Edge on your own computer. A cloud computer usually has neither, so it skips LinkedIn. To get those jobs on your phone too, turn on daily job alert emails in LinkedIn, connect your mailbox to your AI app, and add to the prompt: "Also add the jobs from today's LinkedIn job alert emails."
 - Some sites refuse cloud computers. The list ends with the names of the sites that could not be read.
-- The address of a researcher is shown only when they printed it on their own paper and it clearly belongs to them. For everyone else you get a link to look for their page.
 - It never signs in to a job site or applies for you.
 
 ## What stays private
@@ -71,7 +78,7 @@ Do you already have a list of applications in Notion? Connect it in Settings and
 Your pipeline, facts, resume, keys and results are saved in the `data` folder on the computer that runs it. Git ignores that folder, so it cannot end up on GitHub by accident. `data/backup` keeps a copy of your pipeline for each day of the week.
 
 - The job sites see only your job titles and places, and [OpenAlex](https://openalex.org) sees only your research topic.
-- The AI on your computer gets your facts and the job ad when it writes. When it searches the web, it gets no facts about you. In both cases it cannot open your files.
+- The AI on your computer gets your facts and the job ad or the summary of the paper when it writes. When it searches the web, it gets no facts about you. In both cases it cannot open your files.
 - [Truelist](https://truelist.io/docs/api) checks whether a mailbox exists. It sees the address you want to write to, and nothing about you. It says that it does not store or sell these addresses. The check sends no email, and 25 a day are free. Allegrow sees an address only when you paste it there.
 - [Email Finder Verifier](https://emailfinderverifier.com/data-privacy/) is asked only if you add its key. It gets the names of the people the app looks for, the domain of their company, and the addresses it checks. It sends them nothing. It keeps these addresses in a store that all its customers share, and says that it does not sell them.
 - Gmail is connected with an [app password](https://support.google.com/accounts/answer/185833), not your real one. It is saved in `data` as plain text. You can delete it in your Google account at any time.

@@ -17,10 +17,11 @@ STAGES = ["Found", "To apply", "Applied", "Contacted", "Replied", "Interview", "
 GROUPS = {"Found": "new", "To apply": "apply", "Applied": "waiting", "Contacted": "waiting", "Replied": "talking", "Interview": "talking",
           "Offer": "talking"}  # the other stages are closed
 FOLLOW_UPS = (4, 8)  # days to wait before the first and the second follow-up; there is no third
+REMINDER = (7,)  # a researcher gets a single one
 LONGEST = {"company": 200, "role": 300, "url": 2000, "site": 300, "location": 300, "pay": 200, "experience": 100, "source": 100, "about": 3000,
-           "hints": 1000, "notes": 10_000}
+           "hints": 1000, "notes": 10_000, "liked": 2000, "ideas": 2000}  # the last two: what you found interesting in a paper, and your own ideas about it
 CONTACT = ("name", "role", "email", "profile", "from", "note")
-HEAVY = ("about", "sent", "log", "draft", "reply", "seen", "notes")  # only sent to the page for the row that is open
+HEAVY = ("about", "sent", "log", "draft", "reply", "seen", "notes", "liked", "ideas", "papers")  # only sent to the page for the row that is open
 
 
 def stamp() -> str:
@@ -113,13 +114,10 @@ def add_found(jobs: list[dict]) -> list[dict]:
 
 def add(given: dict) -> dict:
     """One company, job or researcher that you add yourself."""
-    paper = given.get("paper")
-    given = clean({k: v for k, v in given.items() if k != "paper"})
+    given = clean(given)
     if not given.get("company"):
         raise ValueError("Which company?")
     row = new(source="Added by you", stage="To apply", log=[{"at": stamp(), "what": "Added"}]) | given
-    if paper:
-        row["paper"] = {k: str(paper[k])[:500] for k in ("title", "url")}
     with changing() as have:
         if hit := next((r for r in have if _keys(r) & _keys(row)), None):
             raise ValueError(f"Already in your pipeline, under {hit['stage']}.")
@@ -199,6 +197,10 @@ def clean(changes: dict) -> dict:
             out[k] = _person(v)
         elif k == "people":  # who else there is to write to
             out[k] = [p for x in (v or [])[:8] if (p := _person(x))]
+        elif k == "paper":  # the one that the email to a researcher is about
+            out[k] = v and {f: str(v[f])[:500] for f in ("title", "url")}
+        elif k == "papers":  # all of theirs that were found
+            out[k] = [{f: str(x.get(f) or "")[:LONGEST["about"]] for f in ("title", "url", "pdf", "date", "role", "about")} for x in (v or [])[:8]]
         elif k == "draft":
             out[k] = v and {"subject": " ".join(str(v.get("subject") or "").split())[:300], "body": str(v.get("body") or "").strip()[:20_000]}
         elif k == "remind":
@@ -211,7 +213,7 @@ def clean(changes: dict) -> dict:
         elif k in ("unread", "skip", "searched"):
             out[k] = bool(v)
         else:
-            raise ValueError(f"Unknown field: {k}. Use: {', '.join([*LONGEST, 'stage', 'contact', 'people', 'draft', 'remind', 'unread', 'skip'])}.")
+            raise ValueError(f"Unknown field: {k}. Use: {', '.join([*LONGEST, 'stage', 'contact', 'people', 'paper', 'draft', 'remind', 'unread', 'skip'])}.")
     return out
 
 
@@ -315,6 +317,11 @@ def when(on: str, today: date) -> str:
     return (near or f"{day.day} {day:%b}") + clock
 
 
+def waits(r: dict) -> tuple[int, ...]:
+    """Days to wait before each follow-up."""
+    return REMINDER if r.get("paper") else FOLLOW_UPS
+
+
 def gaps(text: str) -> list[str]:
     """[Parts] of a draft that only you can write."""
     return re.findall(r"\[[A-Za-z][^\]\n]{2,}\](?!\()", text)
@@ -342,7 +349,7 @@ def next_step(r: dict, today: date, follow_ups: bool = True) -> tuple[str, str, 
         if contact.get("bad") and not contact.get("email"):
             return "contact", "Address is wrong", True
         if contact.get("email") and not r.get("skip"):
-            if gaps(r["draft"]["body"]) if r["draft"] else r.get("paper"):  # the first version for a researcher always leaves parts to you
+            if gaps(r["draft"]["body"]) if r["draft"] else r.get("paper") and not (r.get("liked") and r.get("ideas")):  # these parts of the first version are yours
                 return "send", "Finish the email", True
             return "send", "Email written" if contact.get("checked", True) else "Check the address", False
         return "apply", "Apply" if stage == "To apply" else "Apply or skip", False
@@ -350,9 +357,9 @@ def next_step(r: dict, today: date, follow_ups: bool = True) -> tuple[str, str, 
         done = len(r["sent"]) - 1
         if done < 0:
             return "wait", "Waiting for an answer", False
-        if done >= len(FOLLOW_UPS) or not follow_ups or r.get("skip"):
+        if done >= len(waits(r)) or not follow_ups or r.get("skip"):
             return "wait", "No answer yet", False
-        on = date.fromisoformat(max(r["sent"][-1]["at"], r.get("away") or "")[:10]) + timedelta(days=FOLLOW_UPS[done])
+        on = date.fromisoformat(max(r["sent"][-1]["at"], r.get("away") or "")[:10]) + timedelta(days=waits(r)[done])
         return ("follow", "Follow-up ready", True) if on <= today else ("wait", f"Follow up {when(on.isoformat(), today)}", False)
     return {"Replied": ("wait", "Waiting for them", False), "Interview": ("interview", "Add the date", True),
             "Offer": ("offer", "Decide on the offer", True)}.get(stage, ("", "", False))

@@ -193,10 +193,10 @@ def report(results: list[dict], sources: dict) -> str:
 
 # ---------------- researchers ----------------
 
-def do_people(topic: str, years: int, people: int = 20) -> list[dict]:
+def do_people(topic: str, years: int, people: int = 20, who: str = "") -> list[dict]:
     cache, key = load("papers.json", {}), load("keys.json", {}).get("openalex_key") or os.environ.get("OPENALEX_KEY", "")
     try:
-        found = researchers.find(topic, years, people, key, cache, lambda line: run.update(step=line))
+        found = researchers.find(topic, years, people, key, cache, lambda line: run.update(step=line), who=who)
     finally:
         save("papers.json", cache)
     save("people.json", {"topic": topic, "at": now(), "people": found})
@@ -208,8 +208,8 @@ def people_report(topic: str, people: list[dict]) -> str:
     for i, p in enumerate(people, 1):
         where = ", ".join(filter(None, (p["where"], p["country"])))
         address = f"{p['email']} (printed on {p['email_from']['url']})" if p["email"] else "no address on the papers read"
-        out += [f"{i}. {p['name']}" + (f", {where}" if where else ""), f"   Email: {address}",
-                *(f"   - {x['role']}, {x['date'][:7]}: [{x['title']}]({x['url']})" for x in p["papers"])]
+        out += [f"{i}. {p['name']}" + (f", {where}" if where else "") + f". {p['label']}", f"   Email: {address}",
+                *(f"   - {x['role']}, {x['date'][:4]}: [{x['title']}]({x['url']}). {x['did']}".rstrip() for x in p["papers"])]
     return "\n".join(out) + "\n"
 
 
@@ -476,10 +476,10 @@ def begin(path: str, body: dict) -> bool | None:
             save("form.json", q)
         return ok
     if path == "/api/people":
-        topic, years = str(body.get("topic") or "").strip()[:500], int(body.get("years") or 2)
-        if not topic or not 1 <= years <= 20:
+        topic, years, who = str(body.get("topic") or "").strip()[:500], int(body.get("years") or 2), str(body.get("who") or "")
+        if not topic or not 1 <= years <= 20 or who not in researchers.KINDS:
             raise ValueError("Say what you are researching.")
-        return start(do_people, topic, years)
+        return start(do_people, topic, years, 20, who)
     if path == "/api/save":
         return start(do_save, body["ids"])
     return start({"/api/bring": do_bring_in, "/api/prepare": do_prepare}[path]) if path in ("/api/bring", "/api/prepare") else None
@@ -589,15 +589,16 @@ def command_line() -> argparse.Namespace:
     d.add_argument("--currency", help="currency to show pay in, like INR. Left out: the currency of the first country")
     d.add_argument("--skip", dest="exclude", type=names, help='leave out titles with these words, like "intern, manager"')
     d.add_argument("--sources", type=sites, help=f"only these: {', '.join(finder.SOURCES)}")
-    r = commands.add_parser("researchers", help="print who publishes on a topic, with the email addresses on their papers",
-                            description="Prints who publishes on a topic, with the email addresses they print on their papers. People with an address come "
-                                        "first, best match first. Takes about 5 minutes, because the paper sites ask programs to wait between papers.")
+    r = commands.add_parser("researchers", help="print who publishes on a topic, with their papers and the email addresses on them",
+                            description="Prints who publishes on a topic, what kind of researcher they probably are, their papers, and the email addresses they print on them. "
+                                        "People with an address come first, best match first. Takes about 5 minutes, because the paper sites ask programs to wait between papers.")
     r.add_argument("topic", help='a few words or a sentence, like "LLM inference"')
     r.add_argument("--years", type=int, default=2, help="papers from the last so many years (2)")
     r.add_argument("--people", type=int, default=20, help="how many people (20)")
+    r.add_argument("--who", choices=[k for k in researchers.KINDS if k], default="", help="only PhD students and postdocs, professors and group leads, or people at companies")
     s = commands.add_parser("pipeline", help="print the applications you follow and what needs you today")
     s.add_argument("--json", action="store_true", help="everything about every entry, as JSON")
-    fields = ", ".join([*pipeline.LONGEST, "contact {name, role, email, from, profile}", "people [like contact]", "draft {subject, body}", "remind {on, what}"])
+    fields = ", ".join([*pipeline.LONGEST, "contact {name, role, email, from, profile}", "people [like contact]", "paper {title, url}", "draft {subject, body}", "remind {on, what}"])
     a = commands.add_parser("add", help="add one company or job to the pipeline")
     a.add_argument("entry", type=json.loads, help=f'JSON like \'{{"company": "Acme", "role": "AI engineer"}}\'. Fields: {fields}')
     u = commands.add_parser("update", help="change one entry of the pipeline")
@@ -610,7 +611,7 @@ def run_command(a: argparse.Namespace) -> str:
     if a.command == "researchers":
         if not a.topic.strip():
             raise ValueError("Say what you are researching.")
-        return people_report(a.topic, do_people(a.topic, a.years, a.people))
+        return people_report(a.topic, do_people(a.topic, a.years, a.people, a.who))
     if a.command == "pipeline":
         seen = pipeline.view(form(), you())
         return json.dumps(seen["rows"], ensure_ascii=False, indent=1) if a.json else pipeline_report(seen)

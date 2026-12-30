@@ -460,10 +460,30 @@ class Applications(Data):
         self.assertEqual((seen["today"], texts(seen)[1:]), ({"goal": 2, "sent": 1, "planned": 0, "left": 1, "ready": 1}, ["Already wrote to them", "Ready to send", "Email written"]))
         self.assertEqual(self.view(one_line="", proudest="")["today"]["ready"], 0)  # there is nothing to say about you yet
 
+    def test_a_researcher_gets_one_reminder(self):
+        for paper, days, want in (({"title": "Fast Things", "url": "https://x.test/1"}, 6, "wait"), ({"title": "Fast Things", "url": "https://x.test/1"}, 7, "follow"), (None, 4, "follow")):
+            sent = [{"at": (date.today() - timedelta(days=days)).isoformat()}]
+            row = pipeline.new(company="Acme", stage="Contacted", paper=paper, sent=sent)
+            self.assertEqual(pipeline.next_step(row, date.today())[0], want)
+            self.assertEqual(pipeline.next_step(row | {"sent": sent * 2}, date.today() + timedelta(days=30))[0], "wait" if paper else "follow")
+
+    def test_what_a_researcher_published(self):
+        one, two = ({"title": t, "url": f"https://x.test/{t}", "role": "first author", "about": "We did it.", "more": "no"} for t in ("One", "Two"))
+        id = pipeline.add({"company": "X University", "contact": {"name": "Ann Roe", "email": "ann@x.test"}, "paper": one, "papers": [one, two], "about": one["about"]})["id"]
+        row = pipeline.rows()[0]
+        self.assertEqual((row["paper"], [p["title"] for p in row["papers"]], "more" in row["papers"][0]), ({"title": "One", "url": "https://x.test/One"}, ["One", "Two"], False))
+        pipeline.update([id], {"paper": two})
+        self.assertEqual(pipeline.rows()[0]["paper"]["title"], "Two")
+        self.assertFalse({"papers", "liked", "ideas"} & pipeline.light(row).keys())  # the list stays small
+
     def test_a_draft_with_open_parts_is_not_ready(self):
         id = self.row(paper={"title": "Fast Things", "url": "https://x.test/1"})
         said = lambda: self.view()["rows"][0]["next"]["text"]  # noqa: E731
         self.assertEqual(said(), "Finish the email")
+        pipeline.update([id], {"liked": "I liked the cache."})
+        self.assertEqual(said(), "Finish the email")
+        pipeline.update([id], {"ideas": "Does it work for video?"})
+        self.assertEqual(said(), "Ready to send")
         pipeline.update([id], {"draft": {"subject": "Fast Things", "body": "Dear Ann, [your question]"}})
         self.assertEqual(said(), "Finish the email")
         pipeline.update([id], {"draft": {"subject": "Fast Things", "body": "Dear Ann, why is it fast?"}})
@@ -692,6 +712,25 @@ class Writing(Data):
         self.assertEqual(outreach.draft(self.ACME | {"sent": [{"subject": "Hello", "body": d["body"]}]}, ME)["subject"], "Re: Hello")
         on_linkedin = outreach.draft(self.ACME | {"contact": {"name": "Hiring team", "profile": "https://x.test/a"}}, ME)["body"]
         self.assertTrue(on_linkedin.startswith("Hi there, ") and len(on_linkedin) <= 300, on_linkedin)
+
+    def test_an_email_about_a_paper(self):
+        row = self.ACME | {"contact": {"name": "Ann Roe", "email": "ann@x.test"}, "paper": {"title": "Quick: Fast Things", "url": "https://x.test/1"}, "about": "We present Quick."}
+        first = outreach.draft(row, ME)
+        self.assertEqual((first["subject"], len(pipeline.gaps(first["body"]))), ('A few thoughts on your paper "Quick"', 2))
+        self.assertIn("claim none", outreach.prompt(row, ME))  # the AI may not make up ideas and call them yours
+        row |= {"liked": "I liked the cache.", "ideas": "Does it work for video?"}
+        body, asked = outreach.draft(row, ME)["body"], outreach.prompt(row, ME)
+        self.assertFalse(pipeline.gaps(body))
+        for said in ("Dear Ann Roe,", '"Quick: Fast Things". I liked the cache.', "Does it work for video?", "Would you like to talk"):
+            self.assertIn(said, body)
+        for told in ("I liked the cache.", "Does it work for video?", "talk for 15 minutes", "not a job application", "We present Quick."):
+            self.assertIn(told, asked)
+        self.assertNotIn("claim none", asked)
+        self.web({})  # the page of the paper cannot be read
+        self.assertIn("in brackets", outreach.prompt(row | {"about": "", "ideas": ""}, ME))
+        again = row | {"sent": [{"subject": "Hello", "body": body}]}
+        self.assertIn('about your paper "Quick"', outreach.draft(again, ME)["body"])
+        self.assertIn("follow-up number 1 of 1", outreach.prompt(again, ME))
 
     def test_an_ai_with_your_facts_has_no_tools(self):
         self.patch(outreach.shutil, "which", lambda command: command)
@@ -1106,9 +1145,41 @@ class Researchers(unittest.TestCase):
         self.assertEqual({author(n)["name"] for n in ("Doe, Jane", "Jane Doe, PhD", "Jane Doe1,*", "Jane Doe", "")}, {"Jane Doe"})
         self.assertEqual(len({author("Jane Doe", i, where)["id"] for i, where in ((None, "X University"), (None, "Y University"), (None, ""), ("a1", ""))}), 4)
 
+    @staticmethod
+    def paper(n, *authors):
+        """authors: (id, workplace, what kind of place)"""
+        return {"id": n, "title": n, "authors": [researchers._author({"author": {"id": i, "display_name": f"Person {i}"}, "institutions": [
+            {"display_name": w, "type": t} for w, t in places]}, n) for i, *places in authors]}
+
+    def test_what_kind_of_researcher(self):
+        school, firm = ("X University", "education"), ("Acme (India)", "company")
+        works = [self.paper("One", ("ann", school), ("bo", school), ("cy", firm), ("dee", firm, school), ("eve", school)), self.paper("Two", ("dee", school), ("bo", school), ("eve", school))]
+        people = {p["id"]: p for p in researchers.rank(works)}
+        self.assertEqual({i: researchers.kind(p) for i, p in people.items()}, {"ann": "student", "eve": "professor", "cy": "company", "dee": "student", "bo": ""})
+        self.assertEqual((people["cy"]["where"], people["dee"]["where"]), ("Acme", "X University"))
+
+    def test_two_people_with_one_name(self):
+        x, y, z = (f"{c} University" for c in "XYZ")
+        works = [self.paper("One", ("ann", (x, "education")), ("bo", (x, "education"))), self.paper("Two", ("cy", (z, "education")), ("ann", (z, "education"))),
+                 self.paper("Three", ("bo", (y, "education")), ("ann", (y, "education"))), self.paper("Four", ("dee", (z, "education")), ("ann",))]
+        ann = next(p for p in researchers.rank(works) if p["id"] == "ann")
+        self.assertEqual([p["paper"]["title"] for p in ann["papers"]], ["One", "Three"])  # with Bo on both. The Ann at Z University is someone else, or nobody can tell
+
+    def test_what_they_did(self):
+        text = "Abstract Models are slow. We find that caches help, e.g. Redis. To fix this, we propose Quick, a \\emph{fast} cache. It wins."
+        about = researchers._abstract({w: [i for i, x in enumerate(text.split()) if x == w] for w in text.split()} | {"<p>": [99]})
+        self.assertEqual((about[:16], researchers.did(about)), ("Models are slow.", "To fix this, we propose Quick, a fast cache."))
+        self.assertEqual(researchers.did("Models are slow. We find that caches help, e.g. Redis. It wins."), "We find that caches help, e.g. Redis.")
+        self.assertEqual((researchers.did("Models are slow."), researchers.did(""), researchers._abstract(None)), ("", "", ""))
+        self.assertEqual(researchers._abstract({"Abstract": [0], "reasoning": [1], "is": [2], "hard.": [3]}), "Abstract reasoning is hard.")
+
     def test_address_at_the_end_of_a_sentence(self):
         self.assertEqual(researchers.emails("Write to jane@cs.x.edu.We thank {ann, bo.li}@y.ac.in. or <ann|bo> @z.org"),
                          ["jane@cs.x.edu", "ann@y.ac.in", "bo.li@y.ac.in", "ann@z.org", "bo@z.org"])
+
+    def test_a_pattern_is_nobodys_address(self):
+        forms = "firstname.lastname@x.edu {first.last}@x.edu f.lastname@x.edu name.surname@x.edu {firstname_lastname, ann.firth}@x.edu prenom.nom@x.fr lastname@x.edu"
+        self.assertEqual(researchers.emails(forms + " f.last@x.edu nomi@x.edu a.lastman@x.edu"), ["ann.firth@x.edu", "nomi@x.edu", "a.lastman@x.edu"])
 
     def test_name_next_to_the_address(self):
         self.assertEqual(researchers.assign(["Sam Poe", "Tom Roe"], "Correspondence to: Tom Roe <q17@x.edu>, Sam Poe (k9@x.edu). Tom Roe z3@x.edu"), {1: "q17@x.edu", 0: "k9@x.edu"})
@@ -1151,6 +1222,9 @@ class Researchers(unittest.TestCase):
         self.assertEqual([(p["name"], p["email"]) for p in people], [("Jane Doe", "jmdoe@x.in"), ("Raj Rao", "rrao@x.in"), ("Ann Lee", "ann.lee@x.in"), ("Bo Kim", "")])
         self.assertEqual((people[0]["email_from"]["title"], people[0]["where"]), ("Three", "Y University"))
         self.assertEqual(([x["title"] for x in people[0]["papers"]], people[2]["email_from"]["url"]), (["One", "Three"], "https://doi.org/2"))
+        self.assertEqual({k: people[0]["papers"][0][k] for k in ("role", "url", "pdf")}, {"role": "first author", "url": "https://arxiv.org/abs/2601.00001", "pdf": "https://arxiv.org/pdf/2601.00001"})
+        with mock.patch.object(researchers.requests, "get", side_effect=get), mock.patch.object(researchers.time, "sleep"):
+            self.assertEqual({p["name"] for p in researchers.find("inference", cache=cache, who="professor")}, {"Raj Rao", "Ann Lee"})
 
     def test_free_searches_used_up(self):
         with mock.patch.object(researchers.requests, "get", return_value=mock.Mock(status_code=429)):

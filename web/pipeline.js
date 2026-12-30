@@ -95,8 +95,10 @@ function nothing() {
     h('div', { class: 'row' }, h('a', { class: 'main', href: '/?page=find', 'data-go': 'find' }, 'Find jobs'), h('button', { type: 'button', class: 'plain', onclick: addCompany }, 'Add company')));
 }
 
+export const titleOf = (r) => (r.paper && r.contact.name) || r.company;  // a researcher goes by name: several can be at one university
+
 export function logoOf(r) {
-  const box = h('span', { class: 'logo', 'aria-hidden': 'true' }, initial(r.company));
+  const box = h('span', { class: 'logo', 'aria-hidden': 'true' }, initial(titleOf(r)));
   if (r.site) { const img = h('img', { src: '/logo?site=' + r.site, alt: '', loading: 'lazy', referrerPolicy: 'no-referrer', onerror: () => img.remove() }); box.append(img); }
   return box;
 }
@@ -107,12 +109,12 @@ export function fitBars(score) {
 }
 
 function line(r, first, last) {
-  const doing = working.get(r.id), who = r.contact.name || r.contact.email;
+  const doing = working.get(r.id), who = (!r.paper && r.contact.name) || r.contact.email, title = titleOf(r), about = r.paper?.title ?? r.role;
   return h('tr', { class: `item${first ? ' first' : ''}${last ? ' last' : ''}${r.id === view.open ? ' open' : ''}${view.picked.has(r.id) ? ' picked' : ''}`, 'data-id': r.id,
     onclick(e) { if (e.target.closest('.box') || e.metaKey || e.ctrlKey) return; e.preventDefault(); open(r.id); } },
   h('td', { class: 'c-company' }, h('div', { class: 'who' },
-    h('span', { class: 'box' }, h('input', { type: 'checkbox', checked: view.picked.has(r.id), 'aria-label': 'Select ' + r.company, onclick: (e) => pick(r.id, e.shiftKey) }), logoOf(r)),
-    h('a', { href: '/?company=' + r.id, title: [r.company, r.role].filter(Boolean).join(', ') }, h('b', { class: 'cut' }, r.company), h('span', { class: 'cut' }, r.role)))),
+    h('span', { class: 'box' }, h('input', { type: 'checkbox', checked: view.picked.has(r.id), 'aria-label': 'Select ' + title, onclick: (e) => pick(r.id, e.shiftKey) }), logoOf(r)),
+    h('a', { href: '/?company=' + r.id, title: [title, about].filter(Boolean).join(', ') }, h('b', { class: 'cut' }, title), h('span', { class: 'cut' }, about)))),
   h('td', { class: 'c-stage' }, h('span', { class: 'chip ' + COLOR[r.stage] }, r.stage)),
   h('td', { class: 'c-contact', title: who }, who ? [h('span', { class: 'face', 'aria-hidden': 'true' }, initial(who)), who] : h('span', { class: 'soft' }, '–')),
   h('td', { class: 'c-fit' }, fitBars(r.fit)),

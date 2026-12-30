@@ -133,8 +133,12 @@ export function grows(area) {
   const fit = () => { area.style.height = 'auto'; area.style.height = area.scrollHeight + 'px'; };
   area.addEventListener('input', fit);
   requestAnimationFrame(fit);
-  return area;
+  return Object.assign(area, { fit });
 }
+
+/** A research paper: the link to it, what this person did on it, and a copy that is free to read. */
+export const paper = ({ title, url, pdf, date, role }) => h('div', { class: 'paper' }, outside(url, title, icon('out', 12)),
+  role && h('p', null, `${role[0].toUpperCase()}${role.slice(1)}, ${date.slice(0, 4)}`, pdf && [' · ', outside(pdf, 'Free PDF')]));
 
 export async function copy(text) {
   await navigator.clipboard.writeText(text);
