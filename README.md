@@ -16,13 +16,13 @@ Paste one line. You do not need to install anything first. If Linux says that cu
 **Mac or Linux**, in Terminal:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Varun1722/personal-job-search/main/deploy/install.sh | sh
+curl -fsSL https://github.com/Varun1722/personal-job-search/archive/main.tar.gz | tar -xzO personal-job-search-main/deploy/install.sh | sh
 ```
 
-**Windows**, in PowerShell:
+**Windows**, in PowerShell or Command Prompt:
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://raw.githubusercontent.com/Varun1722/personal-job-search/main/deploy/install.ps1 | iex"
+powershell -ExecutionPolicy ByPass -c "cmd /c 'curl -fsSL https://github.com/Varun1722/personal-job-search/archive/main.tar.gz | tar -xzO personal-job-search-main/deploy/install.ps1' | Out-String | iex"
 ```
 
 The first time takes a minute or two and about 1 GB of disk space. Then the page opens in your browser, at http://127.0.0.1:8770. Keep the terminal open while you use it.
