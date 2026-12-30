@@ -283,6 +283,89 @@ def hacker_news(q, want=()):
     return out
 
 
+def top_gen_ai_jobs(q, want):
+    def parse(page):
+        rows = []
+        for r in page.select("tr:has(td)"):
+            company, about, place, years, _, mode, salary, skills, *_ = r.select("td")
+            rows.append(job(title=_text(about.select_one("div > div")), url="https://www.topgenaijobs.com" + r.select_one("a[href^='/jobs/']")["href"], company=_text(company),
+                            location=f"{place.get_text('|').split('|')[0].strip()}, India", remote=_text(mode) == "Remote", posted=ago(_text(about)),
+                            experience_text=_text(years).replace("Fresher", "0-1 years") + " experience", salary_text="" if "Estimated" in _text(salary) else _text(salary),  # most of the pay is the site's own guess
+                            description=f"Skills: {_text(skills)}"))
+        return rows
+    return _recent(q, "https://www.topgenaijobs.com/jobs/location/india", parse, 25)
+
+
+# ---------------- recruiters who publish the jobs they fill ----------------
+
+def clanx(q, want):
+    # The date is only a note: a recruiter lists a job for as long as it is open, and the age filter would drop it.
+    return [job(title=o["title"], company="Company not stated (via ClanX)", location=f"Remote, {o['country']}" if o["remote"] else o["location"], remote=o["remote"], url=o["careers_url"],
+                description=_text(BeautifulSoup(f"{o['description']} {o['requirements']}", "html.parser"))) | {"note": f"open since {(day := date.fromisoformat(o['published_at'][:10])).day} {day:%b}"}
+            for o in _get("https://jobs.clanx.ai/api/offers").json()["offers"]]
+
+
+def code_round(q, want):
+    """The list it makes for programs has only the titles. The rest comes from /api/, which its robots.txt closes."""
+    found = re.findall(r"^- \[(.+?)\]\((https://candidate\.coderound\.tech/jobs/[\w-]+)\)", _get("https://candidate.coderound.tech/llms.txt").text, re.M)
+    return [job(title=title, url=url, company="Company not stated (via CodeRound)") | {"note": "the job page names the company, the pay and the years they ask for"} for title, url in found]
+
+
+# Recruiters that a job seeker can join. All were looked at in December 2026: the link works, and none says that you have to pay.
+AGENCIES = {"IN": [
+    ("CodeRound AI", "https://candidate.coderound.tech/apply", "AI startups. The jobs show the pay, and most ask for 3 years or more"),
+    ("Enter", "https://enter.careers/opportunities", "Startups, most of them in Bengaluru"),
+    ("Recrew AI", "https://talent.recrew.ai/careers/", "Engineering, sales and marketing. Nearly all jobs are on-site"),
+    ("ClanX", "https://www.clanx.ai/join-clanx", "Startups. Most jobs ask for 3 years or more"),
+    ("Weekday", "https://www.weekday.works/jobs/remote-ai-jobs", "A very long list. Some jobs on it are closed already"),
+    ("datavruti", "https://www.datavruti.com/apply", "Data and AI. Most jobs ask for 3 years or more"),
+    ("HuntingCube", "https://huntingcube.ai/browse/submit-resume", "Takes your resume and calls when something fits"),
+    ("Savanna HR", "https://savannahr.com/submit-cv", "All kinds of jobs, only a few in tech")]}
+
+
+# ---------------- startups that just raised money ----------------
+
+# Only feeds whose terms allow this: a person reads the headlines, and every one links to the article. No country means worldwide.
+FEEDS = {"IN": ("The Economic Times", "https://economictimes.indiatimes.com/tech/funding/rssfeeds/78570550.cms"),
+         "": ("TechCrunch", "https://techcrunch.com/category/fundraising/feed/")}
+_RAISES = re.compile(r"\s(?:has |have |to |is set to |set to |in talks to )?(?:raises?|raised|raising|secures?|secured|bags?|bagged|closes?|nabs?|nabbed|lands?|landed|gets|scores|picks up|pockets|snags)\s(?=.*(?:[$₹€£]|\brs\b|\d ?(?:m|mn|million|cr|crore|bn|billion)\b))", re.I)
+_INVESTS = re.compile(r"\sinvests (?:.*?\s)?in\s", re.I)
+_WHAT = re.compile(r"^.*\b(?:startup|start-up|platform|brand|firm|company|maker|provider|marketplace|chain|app|developer|manufacturer|lender|lab)\s+(?=[A-Z0-9])|^.*?-(?:backed|based|led|founded)\s+(?=[A-Z0-9])")
+_FUND = re.compile(r"\b(fund|funds|vc|capital|ventures|partners|ipo)\b", re.I)
+
+
+def startup_in(headline: str) -> str:
+    """Who raised the money: "Defence tech startup Acme raises $5 million in seed round" is Acme. Empty when nobody did."""
+    text = re.sub(r"^\w+: ", "", headline)
+    if m := _RAISES.search(text):
+        name = text[:m.start()].split(",")[0]
+    elif m := _INVESTS.search(text):
+        name = re.split(r"\s(?:at|for|to|through|as)\s", text[m.end():])[0].split(",")[0]
+    else:
+        return ""
+    name = _WHAT.sub("", name).strip()
+    return "" if _FUND.search(name) or len(name.split()) > 4 else name
+
+
+def just_raised(want) -> list[dict]:
+    """Startups in the news because they raised money, newest first."""
+    out, read = [], 0
+    for where, (paper, url) in FEEDS.items():
+        if where and where not in want:
+            continue
+        try:
+            for i in ElementTree.fromstring(_get(url).content).iter("item"):
+                headline = " ".join(html.unescape(i.findtext("title", "")).split())
+                if (company := startup_in(headline)) and not re.search(r"\b(fund|corpus)\b", headline, re.I):  # an investor who raised money for a fund hires nobody
+                    out.append({"company": company, "headline": headline, "url": i.findtext("link", "").strip(), "paper": paper, "at": parsedate_to_datetime(i.findtext("pubDate")).date().isoformat()})
+            read += 1
+        except (requests.RequestException, ElementTree.ParseError, TypeError, ValueError):  # the other paper may still answer
+            continue
+    if not read:
+        raise RuntimeError("The news could not be read. Is this computer online?")
+    return sorted(out, key=lambda x: x["at"], reverse=True)
+
+
 # ---------------- official government boards for people coming from abroad ----------------
 
 def eures(q, want):
@@ -388,6 +471,9 @@ READERS = {  # name: (countries, reader)
     "EuropeVisaJobs": ({"GB", "DE", "NL", "ES", "FR", "CH", "IE", "IT", "DK"}, europe_visa_jobs),
     "FirstSeen": (EU, first_seen),
     "Y Combinator": ({"US", "IN"}, y_combinator),
+    "TopGenAIJobs": ({"IN"}, top_gen_ai_jobs),
+    "ClanX (recruiter)": ({"IN"}, clanx),
+    "CodeRound (recruiter)": ({"IN"}, code_round),
     "Gulf Dev Jobs": ({"AE", "SA", "QA", "KW", "OM", "BH"}, dev_jobs("gulfdevjobs.com")),
     "Germany Dev Jobs": ({"DE", "AT"}, dev_jobs("germanydevjobs.com")),
     "France Dev Jobs": ({"FR"}, dev_jobs("francedevjobs.com")),

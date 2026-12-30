@@ -1,6 +1,7 @@
-// Finding jobs, and finding the people who research a topic. What is found goes into the pipeline.
-import { $, ago, api, attempt, copy, field, fill, go, grows, h, icon, menu, outside, paper, spinner, toast } from './ui.js';
+// Finding jobs, startups with fresh money, and the people who research a topic. What you take goes into the pipeline.
+import { $, ago, api, attempt, copy, day, field, fill, go, grows, h, icon, menu, outside, paper, spinner, toast } from './ui.js';
 import { S, begin, refresh, saveYou } from './state.js';
+import { addCompany } from './pipeline.js';
 
 const list = (text) => text.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
 let main, tab = 'jobs', form, countries, people, everyCountry = false;
@@ -8,9 +9,9 @@ let main, tab = 'jobs', form, countries, people, everyCountry = false;
 export function draw(into) {
   main = into;
   main.replaceChildren(h('section', { class: 'page' }, h('header', { class: 'top' }, h('h1', null, 'Find'),
-    h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'What to find' }, [['jobs', 'Jobs'], ['people', 'Researchers']].map(([t, label]) =>
+    h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'What to find' }, [['jobs', 'Jobs'], ['funded', 'Just funded'], ['people', 'Researchers']].map(([t, label]) =>
       h('button', { type: 'button', role: 'tab', 'aria-selected': String(t === tab), onclick() { tab = t; draw(main); } }, label)))),
-  h('div', { class: 'scroll' }, h('div', { class: 'cols' }, tab === 'jobs' ? jobs() : researchers()))));
+  h('div', { class: 'scroll' }, h('div', { class: 'cols' }, { jobs, funded, people: researchers }[tab]()))));
   drawState();
 }
 
@@ -18,6 +19,7 @@ export function changed(what) {
   if (what === 'run') drawState();
   if (what.ended === 'do_people') loadPeople();
   if (what === 'rows' && tab === 'people') drawPeople();
+  if (what === 'rows' && tab === 'funded') loadFunded();
 }
 
 // ---------------- jobs ----------------
@@ -108,6 +110,33 @@ async function drawState() {
 }
 const sites = (sources = {}) => h('ul', { style: 'margin-top: 10px' }, Object.entries(sources).map(([id, s]) => h('li', { title: s.problems.join('\n') }, h('span', { class: 'grow' }, S.setup.sources[id].split(':')[0].split(' (')[0],
   s.problems.length > 0 && h('small', null, s.problems[0].slice(0, 90) + (s.problems.length > 1 ? ` and ${s.problems.length - 1} more` : ''))), h('span', { class: s.state === 'failed' ? 'error' : 'soft' }, s.state === 'running' ? '…' : s.state === 'skipped' ? 'skipped' : s.state === 'failed' ? 'failed' : `${s.matched} of ${s.read}`))));
+
+// ---------------- startups that just raised money ----------------
+
+function funded() {
+  setTimeout(loadFunded);
+  return [h('div', null, h('section', { class: 'card rows', id: 'funded' }, h('header', null, icon('spark'), h('h2', null, 'Startups that just raised money')), h('div', { class: 'line' }, spinner('Reading the news')))),
+    h('div', null, h('section', { class: 'card' }, h('header', null, icon('help'), h('h2', null, 'Why these')), h('ul', { class: 'tips' },
+      h('li', null, 'Fresh money often goes into new people, sometimes before there is an ad.'),
+      h('li', null, 'Write to a founder. Say what you saw in the news, what you build, and what you could take off their hands.'),
+      h('li', null, 'Pick a few that you would really like to work for: ten good emails do more than fifty of the same.'))))];
+}
+const simple = (name) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const JUST_A_TITLE = /^(engineers?|developers?|managers?|scientists?|analysts?|designers?|consultants?|leads?|senior|junior|founding|applied|software|full|stack|end|of|and|the|in)$/i;
+async function loadFunded() {
+  const got = await api('funded').catch((e) => e), box = $('#funded', main);
+  if (!box) return;
+  // "AI/ML engineer" -> "AI" and "ML", "Machine learning engineer" -> "Machine learning"
+  const fields = new Set(S.setup.form.roles.flatMap((r) => r.split(/[^\p{L}\p{N}+# ]+/u)).map((part) => part.split(' ').filter((w) => w && !JUST_A_TITLE.test(w)).join(' ')).filter(Boolean));
+  const fits = (x) => [...fields].find((f) => new RegExp(`(?<![\\p{L}\\p{N}])${f.replaceAll('+', '\\+')}(?![\\p{L}\\p{N}])`, 'iu').test(x.headline));
+  const all = (got.startups ?? []).map((x) => ({ ...x, fits: fits(x) })).sort((a, b) => !!b.fits - !!a.fits), mine = new Map(S.rows.map((r) => [simple(r.company), r.id]));
+  fill(box, h('header', null, icon('spark'), h('h2', null, 'Startups that just raised money')),
+    h('p', { style: 'margin-bottom: 16px' }, got.message ?? `From the news of the last weeks. ${all.some((x) => x.fits) ? 'The ones closest to your job titles come first.' : ''}`),
+    all.map((x) => h('div', { class: 'person' }, h('div', { class: 'row' }, h('b', null, x.company), x.fits && h('span', { class: 'chip green' }, x.fits), h('span', { class: 'grow' }),
+      mine.has(simple(x.company)) ? h('button', { type: 'button', class: 'plain', onclick: () => go('pipeline', mine.get(simple(x.company))) }, icon('check', 13), 'In your pipeline')
+        : h('button', { type: 'button', class: 'plain', onclick: () => addCompany({ company: x.company, notes: `${x.headline} (${x.paper}, ${day(x.at)})\n${x.url}` }) }, 'Add')),
+    h('p', null, outside(x.url, x.headline, icon('out', 11)), ` ${x.paper}, ${day(x.at)}`))));
+}
 
 // ---------------- researchers ----------------
 

@@ -35,6 +35,7 @@ const SHAPES = {
   pipeline: '<rect x="2" y="2" width="5" height="5" rx="1.4"/><rect x="9" y="2" width="5" height="5" rx="1.4"/><rect x="2" y="9" width="5" height="5" rx="1.4"/><rect x="9" y="9" width="5" height="5" rx="1.4"/>',
   find: '<circle cx="7" cy="7" r="4.6"/><path d="m10.5 10.5 3.3 3.3"/>',
   person: '<circle cx="8" cy="5" r="2.7"/><path d="M2.8 14c.4-3 2.5-4.6 5.2-4.6s4.8 1.6 5.2 4.6"/>',
+  people: '<circle cx="6" cy="5.3" r="2.4"/><path d="M1.7 13.5c.3-2.7 2.1-4.1 4.3-4.1s4 1.4 4.3 4.1M10.6 3.2a2.3 2.3 0 0 1 0 4.2M11.9 9.8c1.3.6 2.1 1.8 2.4 3.7"/>',
   settings: '<path d="M2 5h6.2M11.8 5H14M2 11h2.2M7.8 11H14"/><circle cx="10" cy="5" r="1.8"/><circle cx="6" cy="11" r="1.8"/>',
   side: '<rect x="2" y="2.5" width="12" height="11" rx="2.4"/><path d="M6.3 2.5v11"/>',
   company: '<path d="M3 14V3.3c0-.5.3-.8.8-.8h4.4c.5 0 .8.3.8.8V14M9 6.5h3.2c.5 0 .8.3.8.8V14M1.8 14h12.4M5 5.5h2M5 8h2M5 10.5h2"/>',

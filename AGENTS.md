@@ -29,6 +29,7 @@ This is for the person's own computer, where `data/` stays. Every job that `dail
 2. To find who to write to, look for someone in HR, a founder or the CTO, and for that person's own address on a public page. An inbox like contact@ is the last resort. Good places are the privacy policy, which in India names a contact person, hiring posts, press releases, and copies of the company register. Never build an address from a name: only the page does that, because it also checks the mailbox. Save it as `{"contact": {"name": "...", "role": "...", "email": "...", "from": "https://the-page-that-prints-it"}}`, and other people you found as `{"people": [{...}]}` in the same form.
 3. To write an email, use only facts that the person gave you. Save it as `{"draft": {"subject": "...", "body": "..."}}`. It then waits on the page, where they read it and send or schedule it. The page also reminds them of follow-ups. You cannot change the text or the contact of a scheduled email: they take it off the schedule on the page first.
 4. When they tell you what happened, save it: a `stage`, `notes`, or a reminder like `{"remind": {"on": "2026-05-20", "what": "Ask about the second round"}}`.
+5. A recruiter who finds jobs for them is an entry too: `{"company": "Some Agency", "recruiter": true, "stage": "Contacted"}`. A job that came through one says so in the name of its company: `"Acme (via Some Agency)"`, or `"Company not stated (via Some Agency)"` until the recruiter tells. The page counts interviews by where a job came from, so keep to this form.
 
 ## Every morning
 

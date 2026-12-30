@@ -133,6 +133,12 @@ class Filters(unittest.TestCase):
         self.assertTrue(judge({"years": ""}, experience_text="10-12 Yrs"))
         self.assertIsNone(judge(title="AI Engineer (min 7 years of exp)"))
 
+    def test_the_years_however_an_ad_writes_them(self):
+        for text, want in (("Experience: 10+ years", 10), ("Exp: 5+ yrs", 5), ("Experience Required: 6+ Years", 6), ("Minimum experience: 5 years", 5), ("Years of experience: 5-8", 5),
+                           ("Experience (in years): 4-6", 4), ("2+ years of relevant professional software development experience", 2), ("3-5 years of experience", 3),
+                           ("Build with 3D tools. 24 days holiday.", None), ("Experience our culture. 25 years in business.", None), ("Experience with 5 languages", None)):
+            self.assertEqual(finder.years_asked({"experience_text": "", "description": text})[0], want, text)
+
     def test_pay(self):
         self.assertIsNone(judge(salary_text="8-12 LPA"))
         self.assertEqual(judge(salary_text="20-30 LPA")["pay"], "INR 2,000,000 to 3,000,000 a year")
@@ -170,6 +176,11 @@ class Duplicates(unittest.TestCase):
         self.assertEqual([(r["url"], r["notes"]) for r in rows], [("https://a.co/1", "in English, no Swedish needed")])
         self.assertEqual(finder.merge([tip], finder.keys("Volvo", "AI Engineer", "")), [])
 
+    def test_jobs_through_a_recruiter(self):
+        keys, nobody = (lambda company, url: finder.keys(company, "AI Engineer", url)), "Company not stated (via Some Agency)"
+        self.assertTrue(keys("Acme (via Some Agency)", "https://a.co/1") & keys("Acme Inc.", "https://b.co/2"))
+        self.assertFalse(keys(nobody, "https://a.co/1") & keys(nobody, "https://a.co/2"))  # two clients of one agency look for the same
+
 
 class FairCompanies(unittest.TestCase):
     LIST = ("- [Notes](https://x.com/a)\n## A\n- [Acme](https://acme.com/careers) | Pune, India / Remote | Take home, then [pairing](https://acme.com/p)\n"
@@ -198,6 +209,35 @@ class Search(unittest.TestCase):
             rows = finder.search(q, {}, status, set(), set())
         self.assertEqual(len(rows), 1)
         self.assertEqual({s: v["state"] for s, v in status.items()}, {"indeed": "done", "linkedin": "failed", "google": "skipped"})
+
+    def catalogue(self, answer):
+        """(what it was asked for, the jobs, the problems)"""
+        asked, problems = [], []
+
+        def post(url, json, **kw):
+            asked.append(json["params"]["arguments"])
+            return mock.Mock(status_code=200, json=lambda: {"result": {"structuredContent": answer(len(asked))}})
+        with mock.patch.object(finder.requests, "post", post), mock.patch.object(finder.time, "sleep"):
+            return asked, finder.catalogue(finder.clean(FORM | {"roles": ["AI engineer", "ML engineer"], "sources": ["catalogue"]}), {}, problems.append), problems
+
+    def test_the_catalogue_learns_only_what_you_look_for(self):
+        found = {"title": "AI Engineer", "employer": {"name": "Acme"}, "locations": ["Pune, India"], "url": "https://a.co/1", "salary": {"min": 30, "max": 40, "currency": "USD", "period": "hour"}}
+        asked, jobs, problems = self.catalogue(lambda n: {"results": [found], "next_cursor": f"page{n}"})
+        self.assertEqual((len(asked), set().union(*asked), problems), (8, {"query", "candidate_country", "first_seen_since", "limit", "cursor"}, []))  # four pages for each title
+        self.assertEqual((jobs[0]["company"], jobs[0]["interval"]), ("Acme", "hourly"))
+
+    def test_a_busy_catalogue_keeps_what_was_read(self):
+        found = {"title": "AI Engineer", "locations": None, "url": "https://a.co/1"}
+        asked, jobs, problems = self.catalogue(lambda n: {"results": [found]} if n == 1 else {"error": "busy"})
+        self.assertEqual((len(asked), len(jobs), problems), (2, 1, ["error: the catalogue gave no answer: busy"]))
+
+    def test_jobs_from_your_email(self):
+        q, status, job = finder.clean(FORM | {"sources": ["mail"]}), {}, {"title": "AI Engineer", "url": "https://a.co/1", "company": "Acme", "place": "Pune (Remote)", "years": "2-4 Yrs", "pay": "20-30 Lacs PA"}
+        got = [("LinkedIn", date.today(), [job, job | {"title": "Update profile", "url": "https://a.co/2"}]), ("Naukri", date.today(), [])]
+        with mock.patch.object(finder, "exchange_rates", return_value={"INR": 1}), mock.patch.object(finder, "fair_companies", return_value={}), mock.patch.object(mail, "alerts", return_value=got):
+            [r] = finder.search(q, {"gmail": "sam@x.test", "gmail_password": "p"}, status, set(), set())
+        self.assertEqual((r["source"], r["location"], r["experience"], r["pay"]), ("LinkedIn alert", "Pune", "2-4", "INR 2,000,000 to 3,000,000 a year"))
+        self.assertEqual(status["mail"]["problems"], ["no job could be read in 1 emails from Naukri"])
 
 
 class CountrySites(unittest.TestCase):
@@ -251,6 +291,30 @@ class CountrySites(unittest.TestCase):
             post.side_effect = lambda url, data, **kw: mock.Mock(json=lambda: pages[data["paged"]])
             jobs = finder.sites.work_in_estonia({}, ["EE"])
         self.assertEqual([(j["title"], j["company"], j["url"]) for j in jobs], [("Job 1", "Bolt", "https://cv.ee/1"), ("Job 2", "Bolt", "https://cv.ee/2")])
+
+    def test_a_table_of_ai_jobs(self):
+        line = ('<tr><td>Acme</td><td><div><div>AI Engineer</div></div><p>Posted 2 days ago</p><a href="/jobs/ai-1">View</a></td><td><span>Pune</span><span>+2 more</span></td>'
+                '<td>{}</td><td>Full-time</td><td>Remote</td><td>{}</td><td>Python</td></tr>')
+        page = f"<table><tr><th>Company</th></tr>{line.format('Fresher', '₹40 LPA Estimated')}{line.format('2-4 years', '₹20-30 LPA')}</table>"
+        with mock.patch.object(finder.sites, "_get", side_effect=[mock.Mock(content=page), mock.Mock(content="")]):
+            jobs = finder.sites.top_gen_ai_jobs(finder.clean(FORM), ["IN"])
+        self.assertEqual([(j["title"], j["company"], j["location"], j["remote"], j["salary_text"]) for j in jobs], [("AI Engineer", "Acme", "Pune, India", True, pay) for pay in ("", "₹20-30 LPA")])
+        self.assertEqual([finder.years_asked(j) for j in jobs], [(0, 1), (2, 4)])
+
+    def test_who_raised_money(self):
+        for headline, want in (("Defence tech startup Acme raises $5 million in seed round led by Big Capital", "Acme"), ("Exclusive: YC-backed AcmePhone raises $4 million to give agents a voice", "AcmePhone"),
+                               ("Acme, one of the largest labs, raises $200M at $2B valuation", "Acme"), ("Big Ventures invests in enterprise agentic AI firm Acme AI", "Acme AI"),
+                               ("Acme to raise Rs 29 crore in ongoing funding round", "Acme"), ("Acme bags large government order", ""), ("Big Capital closes $300 million", ""),
+                               ("Why startups raise less this year", ""), ("Startup funding falls 20% this week", "")):
+            self.assertEqual(finder.sites.startup_in(headline), want, headline)
+
+    def test_one_newspaper_is_enough(self):
+        feed = "<rss><channel>{}</channel></rss>".format("".join(f"<item><title>{t}</title><link>https://news.test/{n}</link><pubDate>Mon, 0{n} Jun 2026 08:00:00 +0530</pubDate></item>"
+                                                                 for n, t in ((1, "Acme raises $5 million"), (2, "Beta raises $9 million"), (3, "Jo Roe raises $200 million for a third fund"))))
+        with mock.patch.object(finder.sites, "_get", side_effect=[requests.ConnectionError, mock.Mock(content=feed.encode())]):
+            self.assertEqual([(x["company"], x["at"], x["url"]) for x in finder.sites.just_raised(["IN"])], [("Beta", "2026-06-02", "https://news.test/2"), ("Acme", "2026-06-01", "https://news.test/1")])
+        with mock.patch.object(finder.sites, "_get", side_effect=requests.ConnectionError), self.assertRaisesRegex(RuntimeError, "online"):
+            finder.sites.just_raised([])
 
     def test_too_many_countries_for_linkedin(self):
         many = sorted(finder.sites.EU)[:11]
@@ -420,6 +484,61 @@ class Applications(Data):
         reply = self.message(sender="colleague@acme.test", refs=["<sent1>"])
         self.assertEqual((pipeline.take_answers([reply]), pipeline.take_answers([reply])), (1, 0))  # the inbox is read again and again
         self.assertEqual((self.now(id)["stage"], self.now(id)["reply"]["text"], self.step(id, 30)[1]), ("Replied", "Yes", "Answer them"))
+
+    def test_a_recruiter_hears_from_you_once_a_month(self):
+        id, day = self.row(company="Some Agency", role="", recruiter=True, stage="Contacted"), date.today() + timedelta(days=30)
+        self.assertEqual((self.step(id), self.step(id, 30)), (("wait", f"Check in {day.day} {day:%b}", False), ("follow", "Check in", True)))
+        pipeline.record_sent(id, "Hello", "Still looking", "browser")
+        self.assertEqual([self.step(id, n)[0] for n in (8, 29, 30)], ["wait", "wait", "follow"])  # and not after 4 and 8 days, like a company
+        self.assertEqual(pipeline.next_step(self.now(id), day, follow_ups=False), ("wait", "Waiting for them", False))
+
+    def test_jobs_through_a_recruiter_and_what_works(self):
+        agent = self.row(company="Some Agency AI", role="", recruiter=True, stage="Contacted")
+        job, unnamed = self.row(company="Early startup (via Some Agency)", stage="Applied"), self.row(company="Company not stated (via Some Agency)", role="AI Engineer", stage="Found")
+        self.row(company="Beta", stage="Applied", source="LinkedIn", contact={}), self.row(company="Gamma", stage="Found", source="LinkedIn", contact={})
+        self.assertEqual({r["id"]: r["via"] for r in self.view()["rows"] if r["via"]}, {job: agent, unnamed: agent})
+        self.assertEqual([o["id"] for o in pipeline.details(unnamed, finder.clean(FORM))["same_company"]], [job])  # perhaps the one you applied for already
+        self.assertEqual(self.view()["ways"], [["Recruiters", 1, 0], ["LinkedIn", 1, 0]])
+        for stage in ("Interview", "Rejected"):
+            pipeline.update([job], {"stage": stage})
+        self.assertEqual(self.view()["ways"], [["Recruiters", 1, 1], ["LinkedIn", 1, 0]])  # it was an interview, however it ended
+
+    def offer(self, subject="Opening for an AI engineer", sender="ann@hr.agency.co.in", **more):
+        return self.message("offer", sender) | {"name": "Ann Roe", "subject": subject} | more
+
+    def test_somebody_new_writes_about_a_job(self):
+        self.assertEqual([pipeline.take_answers([m]) for m in (self.offer(), self.offer(), self.offer(id="<old>", at=days_ago(8), sender="joe@old.test"))], [1, 0, 0])
+        [r] = pipeline.rows()
+        self.assertEqual((r["company"], r["recruiter"], r["stage"], r["contact"]["email"], self.step(r["id"])[1]), ("Agency", True, "Replied", "ann@hr.agency.co.in", "Answer them"))
+        pipeline.update([r["id"]], {"stage": "Not interested"})
+        self.assertEqual((pipeline.take_answers([self.offer(id="<m2>")]), len(pipeline.rows())), (0, 1))  # you said no to them
+        pipeline.take_answers([self.offer(id="<m3>", sender="kim@gmail.com"), self.offer("Your AI interview", "no-reply@tool.test", id="<m4>", name="")])
+        self.assertEqual([(r["company"], r["contact"].get("email")) for r in pipeline.rows()[1:]], [("Ann Roe", "kim@gmail.com"), ("Tool", None)])  # nobody reads what you send to a program
+
+    def test_an_invitation_goes_to_the_job_you_applied_for(self):
+        on = f"{date.today() + timedelta(days=3)}T15:00"
+        jane = {"name": "Jane Doe", "profile": "https://x.test/jane"}
+        ids = [self.row(company="Quokka Technologies", role=role, stage=stage, contact=jane) for role, stage in (("AI engineer", "Applied"), ("Data scientist", "Applied"), ("AI engineer, voice", "Found"))]
+        pipeline.take_answers([self.offer("Interview for AI Engineer", "rita@quokka.co.in", on=on)])
+        self.assertEqual([self.now(i)["stage"] for i in ids], ["Interview", "Applied", "Found"])
+        self.assertEqual((self.now(ids[0])["remind"], len(pipeline.rows())), ({"on": on, "what": "Interview"}, 3))
+        self.assertEqual((self.now(ids[0])["contact"]["email"], self.now(ids[0])["people"]), ("rita@quokka.co.in", [jane]))  # whom you had found stays
+        pipeline.take_answers([self.offer("Opening", "rita@beta.test", id="<m2>", on=f"{date.today() - timedelta(days=3)}T15:00")])
+        self.assertEqual(pipeline.rows()[-1]["stage"], "Replied")  # that meeting is over
+        tool = "no-reply@mail.hiring-tool.test"
+        pipeline.take_answers([self.offer("Interview for Data Scientist at Quokka Technologies", tool, id="<m3>", name="Quokka Technologies Hiring Team"),
+                               self.offer("Your interview", tool, id="<m4>", name="Wombat Hiring Team")])
+        self.assertEqual((self.now(ids[1])["stage"], self.now(ids[1])["contact"]), ("Replied", jane))
+        self.assertEqual([(r["company"], r["contact"]) for r in pipeline.rows()[4:]], [("Wombat Hiring Team", {})])
+
+    def test_which_strangers_write_about_a_job(self):
+        q = finder.clean(FORM)
+        for sender, subject in (("ann@agency.test", "Opening at Acme"), ("ann@agency.test", "AI Engineer | Acme | Pune"), ("hr@acme.test", "Regarding a Data Scientist position"),
+                                ("ann@acme.test", "Your application for AI Engineer"), ("no-reply@tool.test", "Your interview is confirmed")):
+            self.assertTrue(pipeline.about_a_job(sender, subject, q), (sender, subject))
+        for sender, subject in (("ann@friends.test", "Dinner on Sunday"), ("careers@acme.test", "Your application for AI Engineer"), ("ann@acme.test", "Thank you for applying to Acme"),
+                                ("no-reply@shop.test", "Jobs you may like"), ("info@acme.test", "New openings"), ("billing@acme.test", "AI engineer plan: your invoice")):
+            self.assertFalse(pipeline.about_a_job(sender, subject, q), (sender, subject))
 
     def test_a_shared_inbox(self):
         desks = "contact info careers jobs hr hr.india hr-team hrconnect hr2 talent.acquisition recruitment contactus joinus hello team support customer.care helpdesk no-reply noreply enquiries techhiring people it.support".split()
@@ -712,6 +831,20 @@ class Writing(Data):
         self.assertEqual(outreach.draft(self.ACME | {"sent": [{"subject": "Hello", "body": d["body"]}]}, ME)["subject"], "Re: Hello")
         on_linkedin = outreach.draft(self.ACME | {"contact": {"name": "Hiring team", "profile": "https://x.test/a"}}, ME)["body"]
         self.assertTrue(on_linkedin.startswith("Hi there, ") and len(on_linkedin) <= 300, on_linkedin)
+        unnamed = self.ACME | {"company": "Company not stated (via Some Recruiter)"}
+        self.assertIn("I saw the AI engineer opening and wanted", outreach.draft(unnamed, ME)["body"])
+        self.assertNotIn("not stated", json.dumps(outreach.draft(unnamed, ME)) + outreach.prompt(unnamed, ME))
+
+    def test_writing_to_a_recruiter(self):
+        row, me = self.ACME | {"company": "Some Agency", "role": "", "recruiter": True, "stage": "To apply"}, ME | {"role": "AI engineer"}
+        first, later = outreach.draft(row, me), outreach.draft(row | {"stage": "Contacted", "sent": [{"subject": "Hello", "body": "Hi"}]}, me)
+        self.assertEqual((pipeline.gaps(first["body"]), later["subject"]), ([], "Re: Hello"))
+        self.assertIn("I am looking for my next role: AI engineer.", first["body"])
+        self.assertIn("I am still looking for my next role: AI engineer.", later["body"])
+        self.assertNotIn(ME["proudest"], later["body"])  # they know you
+        for r, told in ((row, "Write a first email"), (row | {"stage": "Replied"}, "Write a check-in"), (row | {"stage": "Replied"}, "a recruitment agency")):
+            self.assertIn(told, outreach.prompt(r, me))
+        self.assertIn("at the recruitment agency", outreach._research(row))
 
     def test_an_email_about_a_paper(self):
         row = self.ACME | {"contact": {"name": "Ann Roe", "email": "ann@x.test"}, "paper": {"title": "Quick: Fast Things", "url": "https://x.test/1"}, "about": "We present Quick."}
@@ -1072,6 +1205,13 @@ class Writing(Data):
         app.do_prepare()
         self.assertEqual(find.call_count, 2)  # nobody is looked for twice
 
+    def test_nobody_is_looked_for_at_a_company_without_a_name(self):
+        self.row(company="Company not stated (via Some Agency)", contact={})
+        find = mock.Mock()
+        with self.assertRaisesRegex(RuntimeError, "No email could be prepared"):
+            self.prepare(find)
+        find.assert_not_called()
+
     def test_an_ai_that_does_not_work_stops_the_preparing(self):
         ids = [self.row(company=c, contact={}) for c in "ABC"]
         find = mock.Mock(side_effect=outreach.AiError("Limit reached"))
@@ -1096,6 +1236,44 @@ class Mail(unittest.TestCase):
                           kind(From=ann, Message_ID="<sent1>")], [None] * 5)  # the last one is your own email
         self.assertEqual([kind(From=ann, Auto_Submitted="auto-replied"), kind(From=ann, Subject="Out of office: Hello")], ["away", "away"])
         self.assertEqual(kind(From=robot, X_Failed_Recipients="ann@acme.test"), "bounce")
+
+    def test_an_email_from_somebody_new(self):
+        kind = lambda **headers: (mail.classify(self.incoming(**{"From": "Joe <joe@agency.test>", "Subject": "A job"} | headers), set(), {"ann@acme.test"}, lambda sender, subject: "job" in subject) or {}).get("kind")  # noqa: E731
+        self.assertEqual([kind(), kind(Subject="Lunch"), kind(List_Unsubscribe="<https://x.test>"), kind(Auto_Submitted="auto-generated"), kind(From="Naukri <info@naukri.com>")], ["offer"] + [None] * 4)
+        calendar = {"Sender": "Google Calendar <calendar-notification@google.com>", "Auto_Submitted": "auto-generated"}
+        self.assertEqual([kind(**calendar), kind(From="Ann <ann@acme.test>", **calendar)], ["offer", "reply"])  # a person made the invitation
+
+    def test_when_a_meeting_is(self):
+        def when(start, method="REQUEST"):
+            m = self.incoming("See you")
+            m.add_alternative(f"BEGIN:VCALENDAR\r\nMETHOD:{method}\r\nBEGIN:VTIMEZONE\r\nDTSTART:19700101T000000\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nDTSTART{start}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", subtype="calendar")
+            return mail.invited(m)
+        here = datetime.fromisoformat("2027-01-05T09:30+00:00").astimezone().strftime("%Y-%m-%dT%H:%M")
+        self.assertEqual([when(":20270105T093000Z"), when(";TZID=Asia/Kolkata:20270105T150000"), when(';TZID="India\r\n  Standard Time":20270105T150000')], [here, here, "2027-01-05T15:00"])
+        self.assertEqual([when(":20270105T093000Z", "CANCEL"), when(";VALUE=DATE:20270105"), when(":20271399T093000Z"), mail.invited(self.incoming())], [""] * 4)
+
+    def test_the_jobs_in_an_alert(self):
+        card = '<a href="{0}?token=mine"><img></a><a href="{0}?token=mine"><b>{1}</b></a>{2}'
+        linkedin = "<style>a { color: red }</style><a href='https://www.linkedin.com/comm/feed/'>Home</a>" + "".join(card.format(f"https://www.linkedin.com/comm/jobs/view/{n}/", title, rest) for n, title, rest in (
+            (4000000001, "AI Engineer", "<p>Acme &middot; Pune (Remote)</p><p>₹20L/yr - ₹30L/yr</p><p>Easy Apply</p>"), (4000000002, "ML Engineer", "<p>Beta · Delhi</p>"))) + "<a href='https://www.linkedin.com/comm/jobs/alerts'>Manage</a>"
+        naukri = ('<a href="https://dl.naukri.com?data=1&redirect=https%3A%2F%2Fwww.naukri.com%2Fjob-listings-ai-engineer-acme-141226001122%3Fsid%3Dmine">'
+                  '<div>AI Engineer</div><div>Acme</div><div>4.3</div><div>(12 Reviews)</div><div>3-5 Yrs</div><div>Pune</div><div>12-18 Lacs PA</div></a>')
+        read = lambda page, site: [tuple(j.values()) for j in mail.jobs_in(page, mail.ALERTS[site][1])]  # noqa: E731
+        self.assertEqual(read(linkedin, "LinkedIn"), [("AI Engineer", "https://www.linkedin.com/jobs/view/4000000001", "Acme", "Pune (Remote)", "", "₹20L/yr - ₹30L/yr"),
+                                                      ("ML Engineer", "https://www.linkedin.com/jobs/view/4000000002", "Beta", "Delhi", "", "")])
+        self.assertEqual(read(naukri, "Naukri"), [("AI Engineer", "https://www.naukri.com/job-listings-ai-engineer-acme-141226001122", "Acme", "Pune", "3-5 Yrs", "12-18 Lacs PA")])
+
+    def test_reads_alerts_that_you_archived(self):
+        letter = self.incoming('<a href="https://www.naukri.com/job-listings-ai-engineer-1412260011">AI Engineer</a><p>Acme</p>', "html", From="Naukri <alerts@naukri.com>", Date="Mon, 04 May 2026 12:00:00 +0530")
+        box = mock.MagicMock()
+        box.__enter__.return_value = box
+        box.list.return_value = "OK", [rb'(\HasNoChildren) "/" "INBOX"', rb'(\All \HasNoChildren) "/" "[Gmail]/Alle Nachrichten"']
+        box.search.return_value, box.fetch.return_value = ("OK", [b"7"]), ("OK", [(b"7 (BODY[]<0> {9}", letter.as_bytes()), b")"])
+        with mock.patch.object(mail, "_imap", return_value=box):
+            [(site, day, jobs)] = mail.alerts("sam@x.test", "p", date(2026, 5, 1))
+        self.assertEqual((site, day, jobs[0]["title"], jobs[0]["company"]), ("Naukri", date(2026, 5, 4), "AI Engineer", "Acme"))
+        box.select.assert_called_once_with('"[Gmail]/Alle Nachrichten"', readonly=True)
+        self.assertIn("PEEK", box.fetch.call_args.args[1])
 
     def test_reads_the_inbox_without_changing_it(self):
         head, rest = b"From: Ann <ann@acme.test>\r\nMessage-ID: <r1>\r\n\r\n", b"Yes!\r\n> Hi Ann"
@@ -1167,6 +1345,25 @@ class Page(Data):
                                           ("/api/add", {"company": "X"}, {"Content-Type": "text/plain"}, 415), ("/../data/keys.json", None, {}, 404), ("/app.py", None, {}, 404)):
             self.assertEqual(self.ask(path, body, **headers)[0], want, (path, headers))
         self.assertEqual(pipeline.rows(), [])
+
+    def test_the_news_is_not_read_every_time(self):
+        news = mock.Mock(return_value=[{"company": "Acme"}])
+        self.patch(finder.sites, "just_raised", news)
+        self.assertEqual([self.ask("/api/funded")[1]["startups"] for _ in "ab"], [[{"company": "Acme"}]] * 2)
+        store.save("form.json", {"countries": ["DE"]})
+        self.ask("/api/funded")
+        self.assertEqual([c.args for c in news.call_args_list], [([],), (["DE"],)])
+
+    def test_new_people_are_left_out_if_you_want(self):
+        store.save("keys.json", {"gmail": "sam@x.test", "gmail_password": "p"})
+        self.row()
+        self.patch(mail, "answers", mock.Mock(return_value=[]))
+        app.check_answers()
+        stranger = mail.answers.call_args.args[-1]
+        self.assertEqual([stranger("joe@agency.test", "A job for you"), stranger("sam@x.test", "A job for you")], [True, False])  # the second is a note to yourself
+        app.save_you({"letters": False})
+        app.check_answers()
+        self.assertFalse(mail.answers.call_args.args[-1])
 
     def test_a_double_click_sends_once(self):
         store.save("keys.json", {"gmail": "sam@x.test", "gmail_password": "p"})

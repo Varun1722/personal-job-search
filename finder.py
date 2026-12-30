@@ -13,6 +13,7 @@ import re
 import subprocess
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from pathlib import Path
@@ -23,6 +24,7 @@ import nodejs_wheel
 import requests
 
 import countries as sites
+import mail
 from store import DATA
 
 HERE = Path(__file__).parent
@@ -38,11 +40,13 @@ SOURCES = {
     "linkedin": "LinkedIn",
     "indeed": "Indeed",
     "naukri": "Naukri (India)",
-    "startups": "Startup boards: Wellfound, Hacker News, a16z",
+    "startups": "Startup boards: Wellfound, Hacker News, and the boards of investors like a16z, Sequoia, Lightspeed and Peak XV",
     "remote": "Remote boards: Himalayas, Remotive, RemoteOK, Jobicy, We Work Remotely, Working Nomads",
     "local": "Job sites of the countries you pick",
     "companies": "Company career pages (the list in companies.json)",
     "fair": "Companies without a broken hiring process: no whiteboard or LeetCode tests",
+    "mail": "Job emails in your Gmail: alerts that LinkedIn, Naukri, Indeed and others send you (needs Gmail in Settings)",
+    "catalogue": "career-ops catalogue: open jobs on the career sites of 87,000 companies. Your job titles and countries go to its server",
     "google": "Google Jobs (needs a SerpApi key)",
     "exa": "Exa web search: companies' own job pages (needs an Exa key)",
     "adzuna": "Adzuna (needs a key)",
@@ -200,6 +204,22 @@ def title_ok(title: str, q: dict) -> bool:
 
 # ---------------- one job against the search ----------------
 
+# jobber reads "5+ years of experience" and "5-8 years". Ads also write "Experience: 5+ years", "Years of experience: 5-8" and "5+ years of hands-on software engineering experience".
+_YEARS = [re.compile(p, re.I) for p in (
+    r"\bexp(?:erience|\.)?(?: (?:required|needed|level|range))?\s*[:–—-]?\s*(\d{1,2})()\s*\+?\s*(?:years?|yrs?)\b",
+    r"\b(?:years? of experience|experience \((?:in )?(?:years?|yrs?)\))(?: required| needed)?\s*[:–—-]\s*(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?",
+    r"\b(\d{1,2})()\s*\+?\s*(?:years?|yrs?)\b[^.\n]{0,60}?\bexperience\b")]
+
+
+def years_asked(j: dict) -> tuple[int | None, int | None]:
+    """(least, most) years of experience the ad asks for."""
+    lo, hi = filters.experience_range(j)
+    text = f"{j['experience_text']}\n{(j.get('description') or '')[:3000]}"
+    if lo is None and (m := next((m for p in _YEARS if (m := p.search(text)) and int(m[1]) <= 20), None)):
+        lo, hi = int(m[1]), int(m[2]) if m[2] else None
+    return lo, hi
+
+
 def judge(j: dict, q: dict, cfg: dict) -> dict | None:
     """The job as a result row, or None when it does not fit. What is not stated is kept and noted."""
     title, url = j.get("title"), j.get("url")
@@ -211,7 +231,7 @@ def judge(j: dict, q: dict, cfg: dict) -> dict | None:
     if j.get("posted") and (date.today() - date.fromisoformat(j["posted"])).days > q["days"]:
         return None
     notes = [n for n in (check, j.get("note")) if n]
-    lo, hi = filters.experience_range({**j, "experience_text": f"{j.get('experience_text') or ''} {title}"})
+    lo, hi = years_asked({**j, "experience_text": f"{j.get('experience_text') or ''} {title}"})
     if q["years"] is not None and lo is not None:
         if lo > q["years"] + 1 or (hi is not None and hi < q["years"]):
             return None
@@ -271,6 +291,15 @@ def website(company: str, text: str) -> str:
     return ""
 
 
+def client_name(company: str) -> str:
+    """Who hires: "Acme Pvt. Ltd. (via Some Agency)" is "Acme". Empty when nobody says."""
+    return _LEGAL.sub("", re.sub(r"\(via .*?\)|^Company not stated", "", company or "").strip())
+
+
+def client(company: str) -> str:
+    return plain(client_name(company))
+
+
 def keys(company: str, title: str, url: str) -> set[str]:
     """What makes two listings the same job: the same posting, or the same title at the same company."""
     out = set()
@@ -279,7 +308,7 @@ def keys(company: str, title: str, url: str) -> set[str]:
         out.add(m.group(1))
     elif url:
         out.add(re.sub(r"([?&])(utm_\w+|ref|source|src)=[^&#]*|#.*$", r"\1", url).rstrip("?&/").lower())
-    who, what = plain(company or ""), re.sub(r"[\W_]+", "", (title or "").lower())
+    who, what = client(company), re.sub(r"[\W_]+", "", (title or "").lower())
     if who and what:
         out.add(f"{who}|{what}")
     return out
@@ -432,6 +461,54 @@ def adzuna(q, ctx, log):
     return out
 
 
+def job_emails(q, ctx, log):
+    """Jobs from the alerts that job sites sent to your Gmail. Some of these sites turn programs away, but what they sent you is yours to read."""
+    out, counts = [], {}
+    for site, day, jobs in mail.alerts(ctx["keys"]["gmail"], ctx["keys"]["gmail_password"], date.today() - timedelta(days=q["days"])):
+        counts.setdefault(site, []).append(len(jobs))
+        out += [jobber.job(source=f"{site} alert", title=j["title"], company=j["company"], location=re.sub(r"\s*\((remote|hybrid|on-?site)\)", "", j["place"], flags=re.I), url=j["url"],
+                           remote="remote" in j["place"].lower(), posted=day.isoformat(), salary_text=j["pay"], experience_text=j["years"]) for j in jobs]
+    for site, found in counts.items():
+        if not any(found):
+            log(f"error: no job could be read in {len(found)} emails from {site}")
+    return out
+
+
+def catalogue(q, ctx, log):
+    """The public job catalogue of the career-ops project. It is asked with the job titles, the countries and a date, and nothing about you."""
+    since, out = f"{date.today() - timedelta(days=q['days'])}T00:00:00Z", []
+    asks = deque(({"query": role, "first_seen_since": since, "limit": 50} | ({"candidate_country": c} if c else {"workplace": "remote"}), 1)
+                 for c in q["countries"] or [None] for role in q["roles"])
+    for _ in range(24):  # career-ops itself asks at most 24 times in one search, with this pause, and reads at most 4 pages of one answer
+        if not asks:
+            break
+        ask, page = asks.popleft()
+        time.sleep(1.1)
+        try:
+            r = requests.post("https://mcp.career-ops.org/mcp", timeout=30, json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_postings", "arguments": ask}},
+                              headers={"Accept": "application/json", "MCP-Protocol-Version": "2025-06-18", "User-Agent": "Mozilla/5.0 (compatible; JobFinder/1.0; personal job search)"})
+            answer = (r.json().get("result") or {}).get("structuredContent") or {}
+            if "results" not in answer:  # busy, or switched off for a while
+                raise ValueError(answer.get("error") or f"HTTP {r.status_code}")
+        except (requests.RequestException, ValueError) as e:  # what was read before still counts
+            log(f"error: the catalogue gave no answer: {e}")
+            break
+        for x in answer["results"]:
+            pay = x.get("salary") or {}
+            out.append(jobber.job(source="catalogue", title=x["title"], company=(x.get("employer") or {}).get("name"), location="; ".join(x.get("locations") or []),
+                                  remote=x.get("workplace") == "remote", url=x["url"], posted=x.get("posted_on"), sal_min=pay.get("min"), sal_max=pay.get("max"),
+                                  currency=pay.get("currency"), interval={"day": "daily"}.get(pay.get("period"), f"{pay.get('period') or 'year'}ly")))
+        if page < 4 and answer.get("next_cursor"):
+            asks.append((ask | {"cursor": answer["next_cursor"]}, page + 1))
+    return out
+
+
+# The job boards that investors run for the companies they back, all made with Consider.
+INVESTORS = {"Peak XV": "careers.peakxv.com", "Surge": "jobs.surgeahead.com", "Lightspeed": "jobs.lsvp.com", "Bessemer": "jobs.bvp.com", "a16z portfolio": "portfoliojobs.a16z.com",
+             "Sequoia": "jobs.sequoiacap.com", "GV": "jobs.gv.com", "Felicis": "jobs.felicis.com", "Kleiner Perkins": "jobs.kleinerperkins.com",
+             "Bain Capital Ventures": "jobs.baincapitalventures.com"}
+
+
 def board_requests(q: dict, chosen: set[str]) -> list[dict]:
     """career-ops board entries for this search. `group` is the source they count under."""
     slug, roles = sites.slug, q["roles"]
@@ -447,6 +524,8 @@ def board_requests(q: dict, chosen: set[str]) -> list[dict]:
             if q["remote"]:
                 add("startups", "Wellfound", "wellfound", max_pages=5, wellfound={"roles": [slug(r)], "remote": True, "max_companies": 0})
             add("startups", "a16z", "a16z-speedrun-talent", q=r)
+        for name, host in INVESTORS.items():
+            add("startups", name, "consider", careers_url=f"https://{host}/jobs", consider_posted_since=f"P{q['days']}D")
     if "remote" in chosen and q["remote"]:
         for r in q["roles"]:
             add("remote", "Himalayas", "himalayas", q=r, max_pages=5)
@@ -580,6 +659,8 @@ def skip_reason(source: str, q: dict, secrets: dict) -> str | None:
         return "no SerpApi key"
     if source == "exa" and not secrets.get("exa_key"):
         return "no Exa key"
+    if source == "mail" and not secrets.get("gmail"):
+        return "Gmail is not connected"
     if source == "adzuna":
         if not (secrets.get("adzuna_id") and secrets.get("adzuna_key")):
             return "no Adzuna key"
@@ -625,7 +706,7 @@ def search(q: dict, secrets: dict, status: dict, known: set[str], known_urls: se
     def direct(s, fetch):
         def log(line):
             if re.search(r"error|block|limit|not installed|: .*(failed|exception)", line, re.I):
-                problem(s, line.strip()[:200])
+                problem(s, line.strip().removeprefix("error: ")[:200])
         try:
             take(s, fetch(q, ctx, log))
         except Exception as e:  # a site changing its page must not lose the other sites' results
@@ -679,9 +760,9 @@ def search(q: dict, secrets: dict, status: dict, known: set[str], known_urls: se
             for s in groups:
                 problem(s, str(e)[:200])
 
-    fetchers = {"linkedin": linkedin, "indeed": jobspy("indeed"), "naukri": jobspy("naukri"), "google": google, "exa": exa, "adzuna": adzuna}
+    fetchers = {"linkedin": linkedin, "indeed": jobspy("indeed"), "naukri": jobspy("naukri"), "google": google, "exa": exa, "adzuna": adzuna, "mail": job_emails, "catalogue": catalogue}
     groups = {s for s in active if s not in fetchers}
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=len(fetchers) + 1) as pool:
         for s in active:
             if s in fetchers:
                 pool.submit(direct, s, fetchers[s])

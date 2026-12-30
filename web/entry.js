@@ -1,7 +1,7 @@
 // Everything about one application: what to do now, who to write to, the job, your notes and what happened so far.
 import { ago, api, attempt, copy, day, dialog, field, fill, go, grows, h, icon, iconButton, inDays, initial, menu, moment, outside, paper, rightNow, spinner, toast } from './ui.js';
 import { S, refresh } from './state.js';
-import { COLOR, advance, autosave, change, flush, isWorking, logoOf, move, open, readyOnes, redraw, research, titleOf } from './pipeline.js';
+import { COLOR, addCompany, advance, autosave, change, clientOf, companyField, flush, isWorking, logoOf, move, named, open, readyOnes, redraw, research, throughField, titleOf, viaOf } from './pipeline.js';
 
 const card = (title, ...kids) => h('section', { class: 'card' }, title && h('h3', null, title), ...kids);
 const button = (kind, label, onclick, props) => h('button', { type: 'button', class: kind, onclick: attempt(onclick), ...props }, label);
@@ -20,15 +20,17 @@ export function drawEntry(r, { write } = {}) {
   return [
     h('div', { class: 'title' }, logoOf(r), h('div', { class: 'grow' },
       h('h2', null, titleOf(r), h('span', { class: 'chip ' + COLOR[r.stage] }, r.stage)),
-      h('p', null, titleOf(r) !== r.company && h('span', null, r.company), r.role && h('span', null, r.role), r.site && outside(`https://${r.site}`, r.site, icon('out', 12)), r.url && outside(r.url, 'Job ad', icon('out', 12)), button('link', 'Edit', () => editDetails(r))))),
+      h('p', null, titleOf(r) !== r.company && h('span', null, r.company), r.role && h('span', null, r.role), r.site && outside(`https://${r.site}`, r.site, icon('out', 12)), r.url && outside(r.url, r.recruiter ? 'Their page' : 'Job ad', icon('out', 12)), button('link', 'Edit', () => editDetails(r)),
+        !r.role && !r.paper && button('link', r.recruiter ? 'Not a recruiter' : 'Is a recruiter', () => change(r.id, { recruiter: !r.recruiter }))))),
     doing && card(null, spinner(doing)),
     r.remind && r.stage !== 'Interview' && (r.remind.what || r.next.kind === 'remind') && card(null, h('div', { class: 'row' }, icon('clock'), h('span', { class: 'grow' }, `${r.remind.what || 'Put off until'} ${day(r.remind.on)}`), button('link', 'Change', () => pickDate(r)), button('link', r.remind.what ? 'Done' : 'Bring it back', () => change(r.id, { remind: null })))),
     r.unread ? answerCard(r) : r.stage === 'Interview' ? interviewCard(r) : r.stage === 'Offer' ? offerCard(r) : null,
     read && theirs, mail,
     r.next.kind === 'contact' && !doing && !writes && contactCard(r),
-    early && !doing && !writes && applyCard(r),
-    early && writes && r.url && card('Or apply on their site', h('div', { class: 'actions' }, applyButtons(r).slice(0, 2))),
-    ['Applied', 'Contacted', 'Replied'].includes(r.stage) && !r.unread && !writes && waitCard(r),
+    early && !doing && !writes && (r.recruiter ? joinCard(r) : applyCard(r)),
+    early && writes && r.url && !r.recruiter && card('Or apply on their site', h('div', { class: 'actions' }, applyButtons(r).slice(0, 2))),
+    ['Applied', 'Contacted', 'Replied'].includes(r.stage) && !r.unread && !writes && (r.recruiter ? touchCard(r) : waitCard(r)),
+    r.recruiter && theirJobs(r),
     closed && card(null, h('div', { class: 'row' }, h('span', { class: 'grow soft' }, 'This one is closed.'), button('plain', 'Open it again', () => move([r.id], 'To apply')))),
     !doing && !closed && !r.contact.email && !writes && r.next.kind !== 'contact' && contactCard(r),
     !read && theirs, jobCard(r), r.why.length > 0 && card(h('span', null, `Fit: ${r.fit} of 100`), h('ul', { class: 'why' }, r.why.map(([good, text]) => h('li', { class: good === null ? null : good ? 'yes' : 'no' }, icon(good === null ? 'minus' : good ? 'check' : 'close', 13), text)))),
@@ -54,6 +56,22 @@ const pickDate = (r, what = '') => dialog({ title: 'Remind me', fields: [field('
 const applyCard = (r) => card(r.stage === 'Found' ? 'Is this one for you?' : 'Apply', h('p', { class: 'long' }, [r.location, r.pay, r.experience && `${r.experience} years`, r.posted && `posted ${day(r.posted)}`].filter(Boolean).join(' · ') || 'Nothing more is known about this job.'),
   h('div', { class: 'actions' }, applyButtons(r), r.stage === 'Found' && button('ghost', 'Keep for later', () => move([r.id], 'To apply', { goOn: true })), r.skip && reachable(r) && button('ghost', 'Write to ' + nameOf(r), () => redraw(r.id, { write: true }))));
 
+const joinCard = (r) => card('Get in touch', h('p', { class: 'long' }, 'Give them your resume on their site, or write to someone there.'),
+  h('div', { class: 'actions' }, r.url && h('a', { class: 'main', href: r.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open their page', icon('out', 13)), button(r.url ? 'plain' : 'main', 'We are in touch', () => move([r.id], 'Contacted')), laterButton(r), button('ghost', 'Not interested', () => move([r.id], 'Not interested', { goOn: true }))));
+
+function touchCard(r) {
+  const last = [r.reply && [r.reply.at, 'They wrote to you'], r.sent.length && [r.sent.at(-1).at, `You wrote to ${nameOf(r)}`]].filter(Boolean).sort().at(-1);
+  return card(r.next.text, h('p', { class: 'long' }, last ? `${last[1]} ${ago(last[0]) === 'now' ? 'just now' : ago(last[0])}. ` : '', 'After a month without a word, a short “I am still looking” puts you back on top of their list.'),
+    h('div', { class: 'actions' }, reachable(r) && button('plain', `Write to ${nameOf(r)}`, () => redraw(r.id, { write: true })), button(reachable(r) ? 'ghost' : 'plain', 'We talked', () => putOff(r, inDays(30), '')), button('ghost', 'They answered', () => change(r.id, { stage: 'Replied', unread: true })),
+      button('ghost', 'Interview agreed', () => interview(r)), button('ghost', 'Stop', () => move([r.id], 'Not interested', { goOn: true }))));
+}
+
+function theirJobs(r) {
+  const jobs = S.rows.filter((x) => x.via === r.id);
+  return card(h('span', null, 'Jobs from them'), jobs.length > 0 && h('ul', { class: 'log' }, jobs.map((x) => h('li', null, button('link', [x.role, clientOf(x)].filter(Boolean).join(', ') || 'A job', () => open(x.id)), h('span', { class: 'chip ' + COLOR[x.stage] }, x.stage)))),
+    h('div', { class: 'actions' }, button('plain', 'Add a job from them', () => addCompany({ via: r.company }))));
+}
+
 function waitCard(r) {
   const last = r.sent.at(-1), more = reachable(r) && r.sent.length < (r.paper ? 2 : 3);
   return card(r.next.text, h('p', { class: 'long' }, last ? `You wrote to ${nameOf(r)} ${ago(last.at) === 'now' ? 'just now' : ago(last.at)}.` : r.applied ? `You applied on ${day(r.applied, true)}.` : r.stage === 'Replied' ? 'You answered. Now it is their turn.' : 'You have not noted when you applied.',
@@ -63,15 +81,17 @@ function waitCard(r) {
 }
 
 function answerCard(r) {
-  return card(h('span', null, `${nameOf(r)} answered`), r.reply ? h('p', { class: 'long' }, r.reply.text || 'The answer has no text. Open it in Gmail.') : h('p', { class: 'long' }, 'Answer from your own mailbox, then say here how it goes on.'),
-    h('div', { class: 'actions' }, r.contact.email && h('a', { class: 'main', href: inGmail(`from:${r.reply?.from ?? r.contact.email}`), target: '_blank', rel: 'noopener noreferrer' }, 'Open in Gmail', icon('out', 13)),
-      button('plain', 'I answered', () => change(r.id, { unread: false })), button('ghost', 'Interview agreed', () => interview(r)), button('ghost', 'Rejected', () => move([r.id], 'Rejected', { goOn: true }))));
+  const from = r.reply?.from ?? r.contact.email, invited = r.stage === 'Interview' && r.remind;
+  return card(h('span', null, invited ? `Invited for ${moment(r.remind.on)}` : `${r.contact.name || from || r.company} ${r.sent.length || r.applied ? 'answered' : 'wrote to you'}`),
+    r.reply ? h('p', { class: 'long' }, r.reply.text || 'The email has no text. Open it in Gmail.') : h('p', { class: 'long' }, 'Answer from your own mailbox, then say here how it goes on.'),
+    h('div', { class: 'actions' }, from && h('a', { class: 'main', href: inGmail(`from:${from}`), target: '_blank', rel: 'noopener noreferrer' }, 'Open in Gmail', icon('out', 13)),
+      button('plain', 'I answered', () => change(r.id, { unread: false })), button('ghost', invited ? 'Change the date' : 'Interview agreed', () => interview(r)), r.recruiter ? button('ghost', 'Not interested', () => move([r.id], 'Not interested', { goOn: true })) : button('ghost', 'Rejected', () => move([r.id], 'Rejected', { goOn: true }))));
 }
 
 function interviewCard(r) {
   const over = r.next.text === 'How did it go?';
   return card(r.remind ? r.next.text : 'When is the interview?', h('p', { class: 'long' }, over ? 'Say what came out of it, or add the next round.' : r.remind ? 'It moves to the top of your list the day before.' : 'Add the date, and it moves to the top of your list the day before.'),
-    h('div', { class: 'actions' }, button(over ? 'plain' : 'main', r.remind ? over ? 'Next round' : 'Change the date' : 'Add the date', () => interview(r)), r.remind && [button('plain', 'I got an offer', () => move([r.id], 'Offer')), button('ghost', 'Rejected', () => move([r.id], 'Rejected', { goOn: true }))]));
+    h('div', { class: 'actions' }, button(over ? 'plain' : 'main', r.remind ? over ? 'Next round' : 'Change the date' : 'Add the date', () => interview(r)), r.remind && [button('plain', 'I got an offer', () => move([r.id], 'Offer')), r.recruiter ? button('ghost', 'Over, stay in touch', () => move([r.id], 'Contacted')) : button('ghost', 'Rejected', () => move([r.id], 'Rejected', { goOn: true }))]));
 }
 const interview = (r) => dialog({ title: 'Interview', fields: [field('Day and time', 'on', { type: 'datetime-local', required: true, value: r.stage === 'Interview' ? r.remind?.on : '' })],
   save: ({ on }) => change(r.id, { stage: 'Interview', remind: { on, what: 'Interview' }, unread: false }) });
@@ -136,7 +156,7 @@ function mailCard(r) {
     if (gap) { body.focus(); throw new Error(`First replace ${gap[0]} with your own words.`); }
   };
   const sent = (by) => advance(r.id, () => api('send', { id: r.id, after: n, how: by, attach, ...text() }));
-  const thanks = () => toast(n ? `Follow-up sent to ${nameOf(r)}` : `Sent to ${nameOf(r)}`);
+  const thanks = () => toast(n && !r.recruiter ? `Follow-up sent to ${nameOf(r)}` : `Sent to ${nameOf(r)}`);
   const label = how === 'gmail' ? later ? 'Send now' : 'Send' : how === 'linkedin' ? 'Copy and open LinkedIn' : n ? 'Copy and open the thread' : 'Open in Gmail';
   const main = button(later ? 'ghost' : 'main', label, async () => {
     complete();
@@ -154,7 +174,7 @@ function mailCard(r) {
   const otherApp = async () => { await flush(); location.href = mailto(r.contact.email, text()); asks(); };
   const usual = () => (later ? fill(foot, button('plain', 'Change the time', times), button('ghost', 'Cancel and edit', unplan), main)
     : fill(foot, main, how === 'gmail' ? button('plain', [icon('clock', 15), 'Schedule'], times, { title: 'Schedule send' }) : laterButton(r), how === 'browser' && !n && button('ghost', 'Other mail app', otherApp),
-      button('ghost', n ? 'No follow-up' : 'Skip', skip), !n && button('ghost', 'Not interested', () => move([r.id], 'Not interested', { goOn: true }))));
+      r.recruiter && r.stage !== 'To apply' ? button('ghost', 'Not now', () => putOff(r, inDays(30), '')) : button('ghost', n ? 'No follow-up' : 'Skip', skip), !n && button('ghost', 'Not interested', () => move([r.id], 'Not interested', { goOn: true }))));
   const asks = () => fill(foot, h('b', { class: 'grow' }, how === 'gmail' ? 'Did you schedule it in Gmail?' : 'Did you send it?'), button('main', how === 'gmail' ? 'Yes' : 'Yes, sent', async () => { await sent(how === 'linkedin' ? how : 'browser'); if (how === 'gmail') toast('Noted. Gmail sends it'); else thanks(); }), button('ghost', 'Not yet', usual));
 
   const times = (e) => {
@@ -192,7 +212,7 @@ function mailCard(r) {
     : h('button', { type: 'button', title: 'Paste it into the AI app you use, then paste its answer here', onclick: attempt(async () => copy((await api('prompt?id=' + r.id)).prompt)) }, icon('spark', 13), 'Copy a prompt for your AI');
 
   // Who it goes to, how sure the address is, and who else there is.
-  const first = !later && !n, look = first && setup.searcher && !r.paper && (() => { research(r.id); });
+  const first = !later && !n, look = first && setup.searcher && !r.paper && clientOf(r) && (() => { research(r.id); });
   const choices = first ? [...others(r).map((p) => ({ label: p.name || p.email, below: known(p), act: () => writeTo(r, p) })), look && { label: 'Search for someone else', act: look }].filter(Boolean) : [];
   const face = [h('span', { class: 'face', 'aria-hidden': 'true' }, initial(nameOf(r))), h('span', { class: 'cut' }, nameOf(r))];
   const to = choices.length ? h('button', { type: 'button', class: 'to', title: 'Write to someone else there', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, choices) }, face, icon('down', 11)) : h('span', { class: 'to' }, face);
@@ -204,7 +224,7 @@ function mailCard(r) {
   const from = r.contact.from, source = !r.contact.email ? null : /^https?:/.test(from) && URL.canParse(from) ? outside(from, `${r.contact.checked === false ? 'Said to be' : 'Printed'} on ${new URL(from).hostname.replace('www.', '')}`, icon('out', 11)) : from ? `From ${from}` : null;
   const show = (draft) => { subject.value = draft.subject; body.value = draft.body; body.fit(); counted(); };
   return Object.assign(h('section', { class: 'card mail', 'aria-label': 'Message' },
-    h('header', null, h('b', { class: 'at' }, later ? [icon('clock', 14), `Goes out ${moment(later.on)}`] : how === 'linkedin' ? 'LinkedIn message' : n ? r.paper ? 'Reminder' : `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
+    h('header', null, h('b', { class: 'at' }, later ? [icon('clock', 14), `Goes out ${moment(later.on)}`] : how === 'linkedin' ? 'LinkedIn message' : n ? r.paper ? 'Reminder' : r.recruiter ? 'Check-in' : `Follow-up ${n} of 2` : 'New message'), h('span', { class: 'row' }, at >= 0 && `${at + 1} of ${ready.length} ready`, iconButton('copy', 'Copy the message', attempt(() => copy([subject.value, body.value].filter(Boolean).join('\n\n')))))),
     r.missed && h('p', { class: 'warn' }, r.missed),
     h('div', { class: 'line' }, h('span', null, 'From'), setup.gmail && how === 'gmail' ? h('span', { class: 'cut' }, setup.gmail) : how === 'linkedin' ? 'Your LinkedIn' : h('span', null, 'Your own mailbox. ', h('a', { class: 'link', href: '/?page=settings', 'data-go': 'settings' }, 'Connect Gmail'), ' to send or schedule from here')),
     h('div', { class: 'line' }, h('span', null, 'To'), h('div', { class: 'address grow' }, to, h('span', { class: 'soft small' }, r.contact.name && r.contact.email),
@@ -221,14 +241,14 @@ function mailCard(r) {
 // ---------------- who to write to ----------------
 
 function contactCard(r) {
-  const c = r.contact, { searcher } = S.setup, people = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${r.company} ${c.name || 'founder'}`)}`;
-  const looks = searcher || r.site;
+  const c = r.contact, { searcher } = S.setup, firm = clientOf(r), whom = firm ? `${firm} ${c.name || (r.recruiter ? 'recruiter' : 'founder')}` : viaOf(r) && `${viaOf(r)} recruiter`;
+  const people = whom && `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(whom)}`, looks = r.site || (firm && searcher);
   return card(h('span', null, 'Who to write to'),
     (c.name || c.profile) && h('p', { class: 'long' }, [c.name, c.role].filter(Boolean).join(', '), c.profile && [' ', outside(c.profile, 'Profile', icon('out', 12))]),
     c.bad ? h('p', { class: 'long' }, `The email to ${c.bad} came back. That address does not work.`) : !(c.name || c.profile) && h('p', { class: 'long' }, 'Nobody yet. With a name and an address you can write to them directly.'),
     others(r).map((p) => h('div', { class: 'row other' }, h('span', { class: 'two grow' }, p.name || p.email, h('small', null, known(p))), button('plain', 'Write', () => writeTo(r, p), { 'aria-label': `Write to ${p.name || p.email}` }))),
-    h('div', { class: 'actions' }, looks && button(r.searched ? 'ghost' : 'plain', r.searched ? 'Search again' : searcher ? c.name ? 'Find the address' : 'Find someone' : `Look on ${r.site}`, () => { research(r.id); }, { title: searcher ? `${searcher} looks for the address of someone in HR or a founder. This takes about two minutes.` : null }),
-      onLinkedIn(r) && button('plain', 'Write on LinkedIn', () => redraw(r.id, { write: true })), button(looks || onLinkedIn(r) ? 'ghost' : 'plain', c.name ? 'Edit' : 'Add someone you know', () => editContact(r)), !onLinkedIn(r) && h('a', { class: 'ghost', href: people, target: '_blank', rel: 'noopener noreferrer' }, 'Look on LinkedIn', icon('out', 12))),
+    h('div', { class: 'actions' }, looks && button(r.searched ? 'ghost' : 'plain', r.searched ? 'Search again' : searcher ? c.name ? 'Find the address' : 'Find someone' : `Look on ${r.site}`, () => { research(r.id); }, { title: searcher ? `${searcher} looks for the address of ${r.recruiter ? 'a recruiter there' : 'someone in HR or a founder'}. This takes about two minutes.` : null }),
+      onLinkedIn(r) && button('plain', 'Write on LinkedIn', () => redraw(r.id, { write: true })), button(looks || onLinkedIn(r) ? 'ghost' : 'plain', c.name ? 'Edit' : 'Add someone you know', () => editContact(r)), people && !onLinkedIn(r) && h('a', { class: 'ghost', href: people, target: '_blank', rel: 'noopener noreferrer' }, 'Look on LinkedIn', icon('out', 12))),
     r.searched && !c.bad && !others(r).some((p) => p.email) && h('p', { class: 'soft small' }, 'Already searched: nobody there has an address that we could find or confirm.'));
 }
 const editContact = (r) => dialog({ title: 'Who to write to', hint: 'Only use an address they give out themselves.', fields: [h('div', { class: 'pair' }, field('Name', 'name', { value: r.contact.name ?? '' }), field('What they do', 'role', { value: r.contact.role ?? '', placeholder: 'Founder' })),
@@ -246,15 +266,16 @@ function long(text) {
 }
 
 function jobCard(r) {
-  const facts = [['Place', r.location], ['Pay', r.pay], ['Experience', r.experience && `${r.experience} years`], ['Posted', r.posted && day(r.posted, true)], ['Found on', r.source], ['Check', r.hints], ['Applied', r.applied && day(r.applied, true)]].filter(([, v]) => v);
+  const via = viaOf(r), same = r.same_company.every((o) => o.company === r.company);
+  const facts = [['Through', r.via ? button('link', via, () => open(r.via)) : via], ['Place', r.location], ['Pay', r.pay], ['Experience', r.experience && `${r.experience} years`], ['Posted', r.posted && day(r.posted, true)], ['Found on', r.source], ['Check', r.hints], ['Applied', r.applied && day(r.applied, true)]].filter(([, v]) => v);
   const about = r.about && !r.paper && long(r.about);
-  return (facts.length || about || r.same_company.length) ? card(r.paper ? 'The person' : r.role ? 'The job' : 'The company', h('dl', { class: 'facts' }, facts.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+  return (facts.length || about || r.same_company.length) ? card(r.paper ? 'The person' : r.role ? 'The job' : r.recruiter ? 'The recruiter' : 'The company', h('dl', { class: 'facts' }, facts.flatMap(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
     about,
-    r.same_company.length > 0 && h('p', { class: 'soft small' }, `Also at ${r.company}: `, r.same_company.flatMap((o, i) => [i > 0 && ', ', button('link', `${o.role || 'the company'} (${o.stage})`, () => open(o.id))]))) : null;
+    r.same_company.length > 0 && h('p', { class: 'soft small' }, same ? `Also at ${r.company}: ` : 'Perhaps the same job, or the same company: ', r.same_company.flatMap((o, i) => [i > 0 && ', ', button('link', `${o.role || 'the company'}${same ? '' : ` at ${o.company}`} (${o.stage})`, () => open(o.id))]))) : null;
 }
 
-const editDetails = (r) => dialog({ title: 'Edit', fields: [h('div', { class: 'pair' }, field('Company', 'company', { value: r.company, required: true }), field('Role', 'role', { value: r.role })), field('Website', 'site', { value: r.site, placeholder: 'example.com' }),
-  field('Link to the job', 'url', { value: r.url, placeholder: 'https://' }), h('div', { class: 'pair' }, field('Place', 'location', { value: r.location }), field('Pay', 'pay', { value: r.pay }))], save: (given) => change(r.id, given) });
+const editDetails = (r) => dialog({ title: 'Edit', fields: [h('div', { class: 'pair' }, companyField(clientOf(r)), field('Role', 'role', { value: r.role })), !r.recruiter && !r.paper && throughField(viaOf(r)), field('Website', 'site', { value: r.site, placeholder: 'example.com' }),
+  field(r.recruiter ? 'Their page' : 'Link to the job', 'url', { value: r.url, placeholder: 'https://' }), h('div', { class: 'pair' }, field('Place', 'location', { value: r.location }), field('Pay', 'pay', { value: r.pay }))], save: (given) => change(r.id, named(given)) });
 
 function notesCard(r) {
   const notes = grows(h('textarea', { class: 'notes', value: r.notes, 'aria-label': 'Notes', placeholder: 'Anything to remember. The AI reads it too when it writes.' }));
@@ -264,6 +285,6 @@ function notesCard(r) {
 
 function historyCard(r) {
   const events = [...r.log.filter((l) => !/^(Wrote to|Follow-up)/.test(l.what)).map((l) => [l.at, h('li', null, h('span', null, l.what), h('time', { dateTime: l.at, title: l.at.replace('T', ' ') }, day(l.at)))]),
-    ...r.sent.map((s, i) => [s.at, h('li', null, h('details', null, h('summary', null, h('span', null, `${i ? `Follow-up ${i}` : 'Wrote'} to ${s.to || nameOf(r)}`), h('time', { dateTime: s.at }, day(s.at))), h('div', { class: 'long' }, s.subject && `${s.subject}\n\n`, s.body)))])];
+    ...r.sent.map((s, i) => [s.at, h('li', null, h('details', null, h('summary', null, h('span', null, `${i && !r.recruiter ? `Follow-up ${i}` : 'Wrote'} to ${s.to || nameOf(r)}`), h('time', { dateTime: s.at }, day(s.at))), h('div', { class: 'long' }, s.subject && `${s.subject}\n\n`, s.body)))])];
   return card('What happened', h('ul', { class: 'log' }, events.sort((a, b) => b[0].localeCompare(a[0])).map((e) => e[1])));
 }

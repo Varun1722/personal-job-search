@@ -24,12 +24,12 @@ import requests
 from bs4 import BeautifulSoup
 
 import finder
-from pipeline import domain, first_name, hiring, shared, waits
+from pipeline import domain, first_name, hiring, shared, through, waits
 from researchers import emails
 from store import load
 
 YOU = {"name": "", "headline": "", "links": "", "role": "", "one_line": "", "proudest": "", "matters": "", "aim": "", "summary": "", "highlights": [], "facts": [],
-       "sign_off": "", "style": "", "attach": False, "follow_ups": True, "daily": False, "goal": 10, "ai": "auto", "asked": [], "resume": None}
+       "sign_off": "", "style": "", "attach": False, "follow_ups": True, "letters": True, "daily": False, "goal": 10, "ai": "auto", "asked": [], "resume": None}
 AGENT = "Mozilla/5.0 (compatible; JobFinder/1.0; personal job search)"
 
 # ---------------- the AI ----------------
@@ -449,9 +449,11 @@ def _research(r: dict) -> str:
         known = f" They can already write to {who or c['email']}. Find other people."
     elif who:
         known = f" They know this name already: {who}. Look for this person first." + (f" The address {c['bad']} does not work." if c.get("bad") else "")
-    return f"""Find who a job seeker should write to at the company {json.dumps(r['company'])}, and that person's own work email address.
+    firm, best = ("recruitment agency", "a recruiter there who fills technology jobs at its clients; a founder or whoever leads the recruiters") if r.get("recruiter") else \
+        ("company", "someone in HR or talent acquisition who hires there; a founder or co-founder (at a small company the best one); the CTO, a VP or head of engineering; a team lead")
+    return f"""Find who a job seeker should write to at the {firm} {json.dumps(r['company'])}, and that person's own work email address.
 What we know: {json.dumps({k: r[k] for k in ('role', 'location', 'site', 'url') if r[k]}, ensure_ascii=False)}{known}
-Who, best first: someone in HR or talent acquisition who hires there; a founder or co-founder (at a small company the best one); the CTO, a VP or head of engineering; a team lead. They must work there now.
+Who, best first: {best}. They must work there now.
 What counts is an address that reaches one person (priya@, rahul.mehta@). A shared inbox (contact@, info@, careers@, hr@) is only the last resort.
 These places print people's own addresses:
 1. Their website: team, about, contact, careers, blog, press, and above all the privacy policy and the terms. In India these name a grievance officer with an address, often a founder.
@@ -479,6 +481,24 @@ def draft(r: dict, you: dict) -> dict:
     hi = f"Dear {r['contact'].get('name') or 'author'}," if paper else f"Hi {first_name(r['contact'].get('name', '')) or 'there'},"
     company = re.sub(r"\s*\(.*?\)", "", r["company"]).strip() or r["company"]  # "Acme (via Some Recruiter)"
     aim = you["aim"].strip().rstrip("?.") or "a short call this week or next"
+    if r.get("recruiter"):
+        looking = f"looking for my next role: {you['role'].strip().rstrip('.') or you['headline'] or '[the job you want]'}."
+        who = " ".join(filter(None, (you["one_line"], you["proudest"])))
+        if r["stage"] not in ("Found", "To apply"):  # they know you
+            first = next((s["subject"] for s in r["sent"] if s["subject"]), "")
+            return {"subject": first and re.sub(r"^(re: )?", "Re: ", first, count=1, flags=re.I) or "Still looking for my next role",
+                    "body": f"{hi}\n\nI am still {looking} Has anything come in that could fit?\n\n{you['sign_off'] or you['name'] or '[Your name]'}"}
+        if not r["contact"].get("email"):
+            return {"subject": "", "body": f"{hi[:-1]}, I am {looking} {you['one_line']}".strip() + " Do you fill jobs like that?"}
+        return {"subject": f"{you['headline'] or 'Engineer'} looking for a new role", "body": f"""{hi}
+
+I am {looking} I am writing because {company} finds people for jobs like that.
+
+{who or '[What you build, in one or two sentences. Write it once on the You page and it is filled in everywhere.]'}
+
+Do you have something that fits, or could you keep me in mind? I can send my resume, my notice period and the pay I expect.
+
+{_signature(you)}"""}
     if r["sent"]:
         about = f'about your paper "{title}"' if paper else f"about the {role} role" if role else "from last week"
         used = " ".join(s["body"] for s in r["sent"])
@@ -501,11 +521,12 @@ Would you like to talk about this for a few minutes? If writing is easier, a sho
 Thank you for your time,
 {_signature(you)}"""}
     proof = " ".join(filter(None, (you["one_line"], you["proudest"]))) or "[What you build, in one or two sentences. Write it once on the You page and it is filled in everywhere.]"
+    at = f" at {company}" if finder.client(r["company"]) else ""  # a recruiter does not always name it
     if not r["contact"].get("email"):  # a message on LinkedIn has to be short
-        return {"subject": "", "body": f"{hi[:-1]}, {f'I saw the {role} opening at {company}' if role else f'I like what you are building at {company}'}. {you['one_line'] or proof} Could we talk for a few minutes?"}
-    opening = (f"I applied for the {role} role at {company} and wanted to write to you directly." if role and r["stage"] == "Applied" else
-               f"I saw the {role} opening at {company} and wanted to write to you directly." if role else f"I would like to work on what {company} is building, so I am writing to you directly.")
-    return {"subject": f"Your {role} opening at {company}" if role else f"{you['headline'] or 'Engineer'} interested in {company}",
+        return {"subject": "", "body": f"{hi[:-1]}, {f'I saw the {role} opening{at}' if role else f'I like what you are building{at}'}. {you['one_line'] or proof} Could we talk for a few minutes?"}
+    opening = (f"I applied for the {role} role{at} and wanted to write to you directly." if role and r["stage"] == "Applied" else
+               f"I saw the {role} opening{at} and wanted to write to you directly." if role else f"I would like to work on what {company} is building, so I am writing to you directly.")
+    return {"subject": f"Your {role} opening{at}" if role else f"{you['headline'] or 'Engineer'} interested in {company}",
             "body": f"{hi}\n\n{opening}\n\n{proof}\n\nWould you be open to {aim}?\n\n{_signature(you)}"}
 
 
@@ -525,13 +546,14 @@ def prompt(r: dict, you: dict) -> str:
     about = r["about"] or (_abstract(paper["url"]) if paper else "")
     facts = [f"{label}: {you[k]}" for k, label in (("headline", "Works as"), ("one_line", "In one line"), ("proudest", "Proudest work"), ("summary", "Background"),
                                                   ("role", "Wants"), ("matters", "What matters to them")) if you[k]] + you["highlights"] + you["facts"]
-    theirs = {"company": r["company"], "job": not paper and r["role"], "place": r["location"], "website": r["site"], "person": person, "their role": r["contact"].get("role"),
+    firm = r["company"] if finder.client(r["company"]) else f"{through(r['company'])}, a recruiter who fills this job at a company they do not name yet" if through(r["company"]) else "a company that the ad does not name"
+    theirs = {"company": firm, "job": not paper and r["role"], "place": r["location"], "website": r["site"], "person": person, "their role": r["contact"].get("role"),
               "their paper": paper and f"{paper['title']} ({paper['url']})", "about": about[:2500], "notes": r["notes"][:1000]}
-    last = len(waits(r))
-    kind = "a first email" if not n else f"follow-up number {n} of {last}, in the same thread"
+    last, again = len(waits(r)), r.get("recruiter") and r["stage"] not in ("Found", "To apply")
+    kind = "a check-in" if again else "a first email" if not n else f"follow-up number {n} of {last}, in the same thread"
     if not r["contact"].get("email"):
         kind = "a LinkedIn message of at most 280 characters" if not n else "a LinkedIn follow-up of at most 280 characters"
-    earlier = "".join(f"\nAlready sent:\n<<<\n{s['body']}\n>>>\nSay something new, in two or three short sentences." + (" This is the last one: close politely." if n == last else "")
+    earlier = "".join(f"\nAlready sent:\n<<<\n{s['body']}\n>>>\nSay something new, in two or three short sentences." + (" This is the last one: close politely." if n == last and not again else "")
                       for s in r["sent"][-1:])
     if paper:
         liked, ideas = r.get("liked"), r.get("ideas")
@@ -550,8 +572,16 @@ def prompt(r: dict, you: dict) -> str:
 - The subject has five to nine words and names the paper or its topic.
 - Never invent a fact, a result, a number, an idea or a link.{' Leave no [placeholders].' if about or liked and ideas else ''}
 - Start with "Dear" and their full name."""
+    elif r.get("recruiter"):
+        intro = f"Write {kind} from {name}, who is looking for a job, to {person or 'a recruiter'} at {r['company']}, a recruitment agency that fills jobs at other companies."
+        plan = f"""- {'They know each other, but have not talked for a while. In two or three short sentences: still looking, for what, and whether something new came in that fits.' if again else
+                  'Say what job they are looking for, then the one or two facts that make a recruiter remember them, then ask whether there is a role that fits, now or later.'}
+- Say nothing about jobs at the agency itself. Name the pay, the place or the notice period only if a fact above does.
+- The subject has four to eight words and names the kind of job.
+- Never invent a fact, a number or a link. Leave no [placeholders].
+- Start with "Hi" and the first name if there is one."""
     else:
-        intro = f"Write {kind} from {name}, who is looking for a job, to {person or 'the person who hires'} at {r['company']}."
+        intro = f"Write {kind} from {name}, who is looking for a job, to {person or 'the person who hires'} at {firm}."
         plan = f"""- Start with one specific thing about the company or the job, then the fact that fits it, then one easy question: would they be open to {you['aim'] or 'a short call'}?
 - The subject has five to nine words and names their product or the job.
 - Never invent a fact, a number or a link. Leave no [placeholders].

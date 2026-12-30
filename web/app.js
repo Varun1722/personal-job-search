@@ -3,10 +3,11 @@ import { S, begin, loadSetup, onChange, poll, refresh } from './state.js';
 import * as pipeline from './pipeline.js';
 import { readyOnes } from './pipeline.js';
 import * as find from './find.js';
+import * as recruiters from './recruiters.js';
 import * as you from './you.js';
 import * as settings from './settings.js';
 
-const PAGES = { pipeline: [pipeline, 'pipeline', 'Pipeline'], find: [find, 'find', 'Find'], you: [you, 'person', 'You'], settings: [settings, 'settings', 'Settings'] };
+const PAGES = { pipeline: [pipeline, 'pipeline', 'Pipeline'], find: [find, 'find', 'Find'], recruiters: [recruiters, 'people', 'Recruiters'], you: [you, 'person', 'You'], settings: [settings, 'settings', 'Settings'] };
 let page, drawn;
 
 function route() {

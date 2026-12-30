@@ -36,7 +36,7 @@ KEYS = ("notion_token", "notion_database", "emailfinder_key", "serpapi_key", "ex
 DEFAULT_FORM = {"roles": [], "countries": [], "cities": [], "remote": True, "years": None, "min_salary": 0, "currency": "",
                 "days": 14, "exclude": ["intern", "internship", "trainee", "director", "head of", "vice president", "principal",
                                         "staff", "architect", "manager"],
-                "sources": ["linkedin", "indeed", "naukri", "startups", "remote", "local", "companies", "fair"], "save_max": 100}
+                "sources": ["linkedin", "indeed", "naukri", "startups", "remote", "local", "companies", "fair", "mail"], "save_max": 100}
 WEB = Path(__file__).parent / "web"
 KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 FILES = {f"/{f.relative_to(WEB).as_posix()}": f for f in WEB.rglob("*") if f.suffix in KINDS}
@@ -123,7 +123,7 @@ def do_prepare() -> None:
     wrote_to = {finder.plain(r["company"]) for r in seen["rows"] if r["sent"] or r.get("later")}
     picked = [r for r in seen["rows"] if r["next"]["text"] == "Ready to send"]  # some of them only have a shared inbox so far
     others = [r for r in seen["rows"] if r["next"]["kind"] in ("apply", "contact") and not (r["contact"].get("email") or r.get("skip") or r.get("searched"))
-              and (r["site"] or searcher) and finder.plain(r["company"]) not in wrote_to]
+              and (r["site"] or searcher) and finder.client(r["company"]) and finder.plain(r["company"]) not in wrote_to]
     for r in sorted(picked, key=pipeline.best_first) + sorted(others, key=pipeline.best_first):
         if run["stop"] or ready >= want or looked >= 2 * want:  # a search for a contact takes a minute of your AI plan: do not go on for ever
             break
@@ -331,16 +331,17 @@ def send_on_time() -> None:
 
 
 def check_answers() -> int:
-    """Look in Gmail for answers since the last look. Returns how many people answered."""
-    k, have = load("keys.json", {}), pipeline.rows()
+    """Look in Gmail for answers, and for new people with a job, since the last look. Returns how many people wrote."""
+    k, have, q = load("keys.json", {}), pipeline.rows(), form()
     if not k.get("gmail"):
         raise RuntimeError("Connect Gmail first.")
     ids = {s["id"] for r in have for s in r["sent"] if s["id"]}
     people = {r["contact"]["email"].lower() for r in have if r["contact"].get("email") and r["stage"] != "Not interested"}
     last = load("inbox.json", {}).get("at")
     since = date.fromisoformat(last[:10]) - timedelta(days=1) if last else date.today() - timedelta(days=30)
+    stranger = you()["letters"] and (lambda sender, subject: sender != k["gmail"].lower() and pipeline.about_a_job(sender, subject, q))
     try:
-        count = pipeline.take_answers(mail.answers(k["gmail"], k["gmail_password"], since, ids, people)) if ids or people else 0
+        count = pipeline.take_answers(mail.answers(k["gmail"], k["gmail_password"], since, ids, people, stranger)) if ids or people or stranger else 0
     except RuntimeError as e:
         inbox["error"] = str(e)
         raise
@@ -441,6 +442,15 @@ def entry(asked: dict) -> dict:
     return r | {"written": bool(r["draft"]), "draft": r["draft"] or outreach.draft(r, me)}
 
 
+def funded(asked: dict) -> dict:
+    """Startups that just raised money. The news is read at most every six hours."""
+    had, countries = load("funded.json", {}), form()["countries"]
+    if had.get("countries") != countries or datetime.now() - datetime.fromisoformat(had["at"]) > timedelta(hours=6):
+        had = {"at": now(), "countries": countries, "startups": finder.sites.just_raised(countries)}
+        save("funded.json", had)
+    return had
+
+
 def logo(site: str) -> str:
     """The address of a company's icon on its own website, looked up once."""
     known = load("logos.json", {})
@@ -457,13 +467,13 @@ def logo(site: str) -> str:
 def setup(asked: dict) -> dict:
     k, me = load("keys.json", {}), you()
     return {"form": DEFAULT_FORM | load("form.json", {}), "sources": finder.SOURCES, "connected": {n: bool(k.get(n)) for n in KEYS},
-            "country_sites": finder.country_sites(), "countries": sorted(([c["name"], iso] for iso, c in finder.COUNTRIES.items())),
+            "country_sites": finder.country_sites(), "agencies": finder.sites.AGENCIES, "countries": sorted(([c["name"], iso] for iso, c in finder.COUNTRIES.items())),
             "currencies": finder.CURRENCIES, "you": me, "gmail": k.get("gmail", ""), "ais": outreach.ais(), "writer": outreach.ais().get(outreach.chosen_ai(me), ""),
             "searcher": outreach.ais().get(outreach.chosen_ai(me, web=True), ""), "stages": pipeline.STAGES,
             "models": {ai: [usual, k.get(f"{ai}_model", "")] for ai, (_, _, usual) in outreach.APIS.items()}}
 
 
-GET = {"/api/setup": setup, "/api/pipeline": the_list, "/api/entry": entry,
+GET = {"/api/setup": setup, "/api/pipeline": the_list, "/api/entry": entry, "/api/funded": funded,
        "/api/run": lambda asked: run | {"inbox": inbox, "last": {k: v for k, v in load("last.json", {}).items() if k in ("at", "found", "new")}},
        "/api/sources": lambda asked: load("last.json", {}).get("sources", {}),
        "/api/people": lambda asked: load("people.json", {"topic": "", "at": "", "people": []}),
@@ -605,7 +615,7 @@ def command_line() -> argparse.Namespace:
     r.add_argument("--who", choices=[k for k in researchers.KINDS if k], default="", help="only PhD students and postdocs, professors and group leads, or people at companies")
     s = commands.add_parser("pipeline", help="print the applications you follow and what needs you today")
     s.add_argument("--json", action="store_true", help="everything about every entry, as JSON")
-    fields = ", ".join([*pipeline.LONGEST, "contact {name, role, email, from, profile}", "people [like contact]", "paper {title, url}", "draft {subject, body}", "remind {on, what}"])
+    fields = ", ".join([*pipeline.LONGEST, "contact {name, role, email, from, profile}", "people [like contact]", "recruiter (true or false)", "paper {title, url}", "draft {subject, body}", "remind {on, what}"])
     a = commands.add_parser("add", help="add one company or job to the pipeline")
     a.add_argument("entry", type=json.loads, help=f'JSON like \'{{"company": "Acme", "role": "AI engineer"}}\'. Fields: {fields}')
     u = commands.add_parser("update", help="change one entry of the pipeline")

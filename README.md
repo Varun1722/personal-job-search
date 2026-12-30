@@ -2,9 +2,11 @@
 
 Looking for a job means checking dozens of sites, finding out who to write to, and remembering who still owes you an answer. Job Finder does that work, and you make the decisions. It runs on your own laptop, is free, and needs no account.
 
-- **Finds jobs** on LinkedIn, Indeed, Naukri, startup and remote boards, and the career pages of hundreds of companies. You see only what fits your roles, countries, experience and lowest pay.
+- **Finds jobs** on LinkedIn, Indeed, Naukri, startup and remote boards, the job boards of investors, and the career pages of hundreds of companies. It also reads the job alerts in your Gmail. You see only what fits your roles, countries, experience and lowest pay.
 - **Keeps track** of every application in one list: its stage, the next step, and what needs you today.
 - **Writes to people.** It finds someone in HR, a founder or the CTO, writes the email from your own facts, shows who answered, and tells you when to follow up.
+- **Works with recruiters.** It keeps the ones you know in one place, with the jobs they sent and a reminder every month, and names agencies you can join in India. It also shows which way gets you interviews.
+- **Shows startups that just raised money,** because many of them hire next, sometimes before there is an ad.
 - **Finds researchers** on a topic through their papers, and helps you write to them.
 
 It never applies for you or signs in to a job site, and no email goes out until you press Send or Schedule.
@@ -35,8 +37,11 @@ The first time takes a minute or two and about 1 GB of disk space. Then the page
 
 1. **You:** add your resume and a few facts. Every email is built from them.
 2. **Settings:** connect an AI and Gmail. Both are optional.
-3. **Find:** choose roles, countries, experience and pay, and press **Find jobs**. It takes a few minutes, because it reads each site slowly on purpose. You can also type a research topic to find people.
+3. **Find:** choose roles, countries, experience and pay, and press **Find jobs**. It takes a few minutes, because it reads each site slowly on purpose. You can also look through startups that just raised money, or type a research topic to find people.
 4. **Pipeline:** open the entry on top. Check who the email goes to and what it says, then send or schedule it. Change the stage when something happens. Follow-ups show up here by themselves.
+5. **Recruiters:** add the recruiters you know, and join a few agencies. When a job comes through one of them, say so when you add it.
+
+Some sites, like Instahyre, Cutshort and Wellfound, do not let programs read them. Set up a job alert there by email, and the search picks up the jobs from your Gmail. LinkedIn and Indeed alerts are known to work. The others are read by the same rules, and the search says so when it could not read any.
 
 ## Keys and subscriptions
 
@@ -46,7 +51,7 @@ The first time takes a minute or two and about 1 GB of disk space. Then the page
 |---|---|---|
 | An AI that finds the right person and writes the email | **One** of these: [Claude Code](https://code.claude.com/docs/en/setup) with a paid Claude plan, [Codex CLI](https://developers.openai.com/codex/cli) with ChatGPT Plus or higher, or an API key from [OpenAI](https://platform.openai.com/api-keys) or [Claude](https://platform.claude.com/settings/keys) | Nothing extra with a plan, but it uses up some of its limit. With a key, a cent or two for an email and roughly 10 to 50 cents to find someone |
 | An AI that only writes the email | [Antigravity CLI](https://antigravity.google/docs/cli/overview) or a [Gemini API key](https://aistudio.google.com/api-keys) | Both have a free plan |
-| Sending and answers on the page | A personal Gmail account with an [app password](https://support.google.com/accounts/answer/185833) | Free |
+| Sending, answers, new recruiters and job alerts on the page | A personal Gmail account with an [app password](https://support.google.com/accounts/answer/185833) | Free |
 | Many more people's own addresses | A key for [Email Finder Verifier](https://emailfinderverifier.com) | Free while in beta |
 | LinkedIn jobs | Chrome or Edge on your laptop, no login | Free |
 | Even more jobs | A key for [SerpApi](https://serpapi.com/users/sign_up) (Google Jobs), [Exa](https://dashboard.exa.ai/api-keys) or [Adzuna](https://developer.adzuna.com/signup) | Each has a free allowance |
@@ -79,9 +84,9 @@ start.sh         opens it from a clone, or runs one command
 app.py           serves the page, and has the commands that AI tools use
 finder.py        searches the job sites, with countries.py, boards.mjs and vendor/
 researchers.py   finds people through their papers
-pipeline.py      your applications, their stages and next steps
+pipeline.py      your applications and recruiters, their stages and next steps
 outreach.py      finds who to write to and writes the email, with your AI
-mail.py          sends with Gmail and sees who answered
+mail.py          sends with Gmail, sees who wrote to you, and reads job alerts
 notion.py        reads and fills a Notion table
 store.py         saves everything in data/
 web/             the page
@@ -95,9 +100,12 @@ test_finder.py   the tests: uv run test_finder.py
 Everything is saved in `data/` on your laptop, and git ignores that folder. Keys and the Gmail app password are saved there as plain text. Others see only this:
 
 - **Job sites:** your job titles and places. [OpenAlex](https://openalex.org) sees your research topic.
+- **The [career-ops catalogue](https://career-ops.org),** only if you turn it on under Find: your job titles and countries.
 - **Your AI:** your facts and the job ad when it writes, and nothing about you when it searches. It cannot open your files. With a free Gemini key, [Google may read and use what you send](https://ai.google.dev/gemini-api/terms).
 - **[Truelist](https://truelist.io):** the address you want to write to, to check that it exists.
 - **Email Finder Verifier,** only with its key: names of people at a company and their addresses, which it [keeps for all its customers](https://emailfinderverifier.com/data-privacy/).
+
+Your Gmail is read on your laptop and nowhere else. The app looks at who sent each new email and at its subject. It opens only answers, emails from people who write about a job or an interview, and the alerts of job sites. It changes nothing there and marks nothing as read. You can turn off the part about new people in Settings, and the alerts under Find.
 
 ## Thanks to
 

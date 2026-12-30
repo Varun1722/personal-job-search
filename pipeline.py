@@ -1,6 +1,7 @@
 """The applications you follow: the stage of each one, who to write to, what was sent and what to do next.
 
-One row is one job, or one company or researcher you added. They are all in data/pipeline.json.
+One row is one job, or one company, researcher or recruiter you added. They are all in data/pipeline.json.
+A job that came through a recruiter says so in the name of its company: "Acme (via Some Agency)".
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ GROUPS = {"Found": "new", "To apply": "apply", "Applied": "waiting", "Contacted"
           "Offer": "talking"}  # the other stages are closed
 FOLLOW_UPS = (4, 8)  # days to wait before the first and the second follow-up; there is no third
 REMINDER = (7,)  # a researcher gets a single one
+CHECK_IN = 30  # days without a word after which a recruiter should hear from you again
 LONGEST = {"company": 200, "role": 300, "url": 2000, "site": 300, "location": 300, "pay": 200, "experience": 100, "source": 100, "about": 3000,
            "hints": 1000, "notes": 10_000, "liked": 2000, "ideas": 2000}  # the last two: what you found interesting in a paper, and your own ideas about it
 CONTACT = ("name", "role", "email", "profile", "from", "note")
@@ -40,6 +42,17 @@ def new(**given) -> dict:
     now = stamp()
     return {"id": secrets.token_hex(4), "stage": "Found", **dict.fromkeys(LONGEST, ""), "posted": None, "contact": {}, "draft": None, "remind": None,
             "unread": False, "sent": [], "log": [], "created": now, "updated": now} | given
+
+
+def through(company: str) -> str:
+    """The recruiter in "Acme (via Some Agency)"."""
+    m = re.search(r"\(via ([^()]+)\)", company)
+    return m[1].strip() if m else ""
+
+
+def agency(name: str) -> str:
+    """The same for "CodeRound" and "CodeRound AI", and for "Enter" and "Enter Recruitment"."""
+    return finder.plain(re.sub(r"\b(recruit\w*|staffing|talent|consult\w*|hr|ai)\b", "", name, flags=re.I)) or finder.plain(name)
 
 
 def find(among: list[dict], id: str) -> dict:
@@ -73,6 +86,48 @@ def shared(email: str) -> bool:
 def hiring(email: str) -> bool:
     """Whether the people who hire read this inbox."""
     return shared(email) and bool(re.search(_HIRING, email.partition("@")[0].lower()))
+
+
+_A_JOB = re.compile(r"\b(jobs?|roles?|positions?|openings?|opportunit(y|ies)|vacanc(y|ies)|hiring|shortlist\w*|candidat\w+|recruit\w*|resume|cv|jd)\b", re.I)
+_PROGRAM = re.compile(r"(no|not)[-_.]?reply|notif|alert|news|mailer|digest|updates|marketing|automat|bounce", re.I)
+_RECEIPT = re.compile(r"(?=.*\bappl)(?=.*\b(thanks?|received|submitted|confirm\w*|acknowledg\w*|sent)\b)", re.I)
+_PRIVATE = re.compile(r"(gmail|googlemail|outlook|hotmail|live|yahoo|ymail|rediffmail|icloud|proton|protonmail|zohomail)\.")
+
+
+def about_a_job(sender: str, subject: str, q: dict) -> bool:
+    """Whether an email from somebody you do not follow is about a job for you: a person writes about one, or it is about an interview."""
+    if _RECEIPT.search(subject):  # a program confirms that you applied
+        return False
+    if re.search(r"\binterview", subject, re.I):
+        return True
+    if _PROGRAM.search(sender.partition("@")[0]) or shared(sender) and (not hiring(sender) or re.search(r"\bappl", subject, re.I)):
+        return False
+    return bool(_A_JOB.search(subject) or q["roles"] and finder.title_ok(subject, q))
+
+
+def _of_stranger(m: dict, have: list[dict]) -> dict | None:
+    """The entry that an email from somebody new belongs to: where you applied at their company, or else a new one. None when you said no to them before."""
+    (local, _, at), about = m["from"].partition("@"), finder.words(m["subject"])
+    program, private = _PROGRAM.search(local), _PRIVATE.match(at)
+
+    def named(r):  # hiring tools send invitations from an address of their own
+        name = finder.client_name(r["company"])
+        return bool(name and re.search(r"\binterview", m["subject"], re.I) and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", f"{m['name']} {m['subject']}"))
+
+    theirs = [r for r in have if not r.get("paper") and ((r["contact"].get("email") or "").lower() == m["from"] or not private and (r["site"] == at or finder.website(r["company"], at)) or named(r))]
+    if any(r.get("recruiter") and r["stage"] == "Not interested" for r in theirs):
+        return None
+    fits = lambda r: (bool(r["role"]) and finder.words(r["role"]) <= about, GROUPS.get(r["stage"]) in ("waiting", "talking"), bool(r.get("applied")), r["updated"])  # noqa: E731
+    row = max((r for r in theirs if r["stage"] != "Not interested" and any(fits(r)[:3])), key=fits, default=None)
+    if not row:
+        firm = m["from"] if private else re.sub(r"(\.(co|com|org|net|ac))?\.\w+$", "", at).split(".")[-1].capitalize()  # "hr.acme.co.in" -> "Acme"
+        row = new(company=(private or program) and m["name"] or firm, recruiter=True, stage="Contacted", source="Your Gmail", notes=f"Wrote to you: {m['subject']}")
+        have.append(row)
+    if not row["contact"].get("email") and not program:
+        if row["contact"].get("name"):
+            row["people"] = [*row.get("people", []), row["contact"]]
+        row["contact"] = {"name": m["name"], "email": m["from"], "from": "their email to you", "checked": True}
+    return row
 
 
 _NOT_A_NAME = re.compile(r"^(hr|the|team|talent|careers?|jobs?|hiring|recruit\w*|people|founders?|hello|info|contact)$", re.I)
@@ -210,10 +265,10 @@ def clean(changes: dict) -> dict:
                 except (KeyError, TypeError, ValueError):
                     raise ValueError("Pick a date.") from None
             out[k] = v and {"on": v["on"], "what": str(v.get("what") or "").strip()[:200]}
-        elif k in ("unread", "skip", "searched"):
+        elif k in ("unread", "skip", "searched", "recruiter"):
             out[k] = bool(v)
         else:
-            raise ValueError(f"Unknown field: {k}. Use: {', '.join([*LONGEST, 'stage', 'contact', 'people', 'paper', 'draft', 'remind', 'unread', 'skip'])}.")
+            raise ValueError(f"Unknown field: {k}. Use: {', '.join([*LONGEST, 'stage', 'contact', 'people', 'recruiter', 'paper', 'draft', 'remind', 'unread', 'skip'])}.")
     return out
 
 
@@ -265,7 +320,7 @@ def record_sent(id: str, subject: str, body: str, how: str, message_id: str = ""
     with changing() as have:
         r = find(have, id)
         who, made = r["contact"].get("name") or r["contact"].get("email") or "them", (r.get("later") or {}).get("made")
-        r["log"].append({"at": stamp(), "what": f"Follow-up {len(r['sent'])} to {who}" if r["sent"] else f"Wrote to {who}"})
+        r["log"].append({"at": stamp(), "what": f"Follow-up {len(r['sent'])} to {who}" if r["sent"] and not r.get("recruiter") else f"Wrote to {who}"})
         r["sent"].append({"at": stamp(), "to": r["contact"].get("email") or r["contact"].get("profile", ""), "subject": subject, "body": body, "how": how, "id": message_id}
                          | ({"made": made} if made else {}))
         r |= {"draft": None, "remind": None, "later": None, "missed": None, "updated": stamp(),
@@ -273,13 +328,16 @@ def record_sent(id: str, subject: str, body: str, how: str, message_id: str = ""
 
 
 def take_answers(messages: list[dict]) -> int:
-    """File what arrived in the inbox under the right rows. Returns how many people answered."""
-    answered = 0
+    """File what arrived in the inbox under the right rows. Returns how many people wrote."""
+    answered, week_ago = 0, (date.today() - timedelta(days=7)).isoformat()
     with changing() as have:
         for m in messages:
-            hit = [r for r in have if any(s["id"] and s["id"] in m["refs"] for s in r["sent"])]
-            theirs = [r for r in have if (r["contact"].get("email") or "").lower() == m["from"] and r["stage"] != "Not interested"]
-            r = hit[0] if hit else max(theirs, key=lambda r: (bool(r["sent"]), r["updated"]), default=None)
+            if m["kind"] == "offer":  # what came before the last week, you have answered yourself by now
+                r = None if m["at"] < week_ago or any(m["id"] in r.get("seen", []) for r in have) else _of_stranger(m, have)
+            else:
+                hit = [r for r in have if any(s["id"] and s["id"] in m["refs"] for s in r["sent"])]
+                theirs = [r for r in have if (r["contact"].get("email") or "").lower() == m["from"] and r["stage"] != "Not interested"]
+                r = hit[0] if hit else max(theirs, key=lambda r: (bool(r["sent"]), r["updated"]), default=None)
             if not r or m["id"] in r.get("seen", []):
                 continue
             r["seen"] = [*r.get("seen", []), m["id"]]
@@ -298,9 +356,12 @@ def take_answers(messages: list[dict]) -> int:
             else:
                 answered += 1
                 r |= {"unread": True, "remind": r["remind"] if r["stage"] == "Interview" else None, "reply": {"at": m["at"], "from": m["from"], "text": m["text"], "id": m["id"]}}
-                if GROUPS.get(r["stage"]) != "talking":
-                    r["stage"] = "Replied"
-                r["log"].append({"at": now, "what": f"{who} answered"})
+                if m.get("on", "") >= now[:10]:
+                    r |= {"stage": "Interview", "remind": {"on": m["on"], "what": "Interview"}}
+                    r["log"].append({"at": now, "what": f"{who} invited you for {when(m['on'], date.min)}"})
+                else:
+                    r["stage"] = r["stage"] if GROUPS.get(r["stage"]) == "talking" else "Replied"
+                    r["log"].append({"at": now, "what": f"{who} {'wrote to you' if m['kind'] == 'offer' else 'answered'}"})
             if r.get("later") and m["kind"] != "away":
                 r["later"] = None
                 r["log"].append({"at": now, "what": "Cancelled the scheduled email"})
@@ -345,6 +406,9 @@ def next_step(r: dict, today: date, follow_ups: bool = True) -> tuple[str, str, 
         kind, text, _ = next_step(r | {"remind": None}, today, follow_ups)  # put off until today: it is back with whatever it was waiting for
         return kind, text, True
     stage, contact = r["stage"], r["contact"]
+    if r.get("recruiter") and GROUPS.get(stage) in ("waiting", "talking"):
+        on = date.fromisoformat(max([r["created"], *(x["at"] for x in r["log"])])[:10]) + timedelta(days=CHECK_IN)
+        return ("follow", "Check in", True) if follow_ups and on <= today else ("wait", f"Check in {when(on.isoformat(), today)}" if follow_ups else "Waiting for them", False)
     if stage in ("Found", "To apply"):
         if contact.get("bad") and not contact.get("email"):
             return "contact", "Address is wrong", True
@@ -352,7 +416,7 @@ def next_step(r: dict, today: date, follow_ups: bool = True) -> tuple[str, str, 
             if gaps(r["draft"]["body"]) if r["draft"] else r.get("paper") and not (r.get("liked") and r.get("ideas")):  # these parts of the first version are yours
                 return "send", "Finish the email", True
             return "send", "Email written" if contact.get("checked", True) else "Check the address", False
-        return "apply", "Apply" if stage == "To apply" else "Apply or skip", False
+        return "apply", "Get in touch" if r.get("recruiter") else "Apply" if stage == "To apply" else "Apply or skip", False
     if stage in ("Applied", "Contacted"):
         done = len(r["sent"]) - 1
         if done < 0:
@@ -419,6 +483,20 @@ def _wrote(have: list[dict]) -> dict[str, dict]:
     return {r["contact"]["email"].lower(): r for r in have if r.get("later")} | {s["to"].lower(): r for r in have for s in r["sent"]}
 
 
+def ways(have: list[dict]) -> list[list]:
+    """[how you got in, applications, interviews], the way with the most interviews first."""
+    out = {}
+    for r in have:
+        done = {x.get("was") for x in r["log"]} | {r["stage"]}
+        met = bool(done & {"Interview", "Offer"})
+        tried = r["role"] and (r.get("applied") or r["sent"] or GROUPS.get(r["stage"]) in ("waiting", "talking") or r["stage"] in ("No answer", "Rejected"))
+        if not r.get("paper") and (met if r.get("recruiter") else tried or met):  # writing to a recruiter is no application yet
+            way = out.setdefault("Recruiters" if r.get("recruiter") or through(r["company"]) else "Emails to people" if r["sent"] else r["source"] or "Not noted", [0, 0])
+            way[0] += 1
+            way[1] += met
+    return sorted(([name, *n] for name, n in out.items()), key=lambda w: (-w[2], -w[1]))
+
+
 def best_first(r: dict) -> tuple:
     """What you added yourself, then what fits best, then what was posted last."""
     return r["source"] != "Added by you", -(r["fit"] or 0), -date.fromisoformat(r["posted"] or "1970-01-01").toordinal()
@@ -428,12 +506,14 @@ def view(q: dict, you: dict) -> dict:
     """Every row with its fit, its next step and its group, and how today is going."""
     have, today = rows(), date.today()
     cfg, wrote, day = finder.jobber_cfg(q, {q["currency"]: 1}), _wrote(have), today.isoformat()
+    recruiters = {agency(r["company"]): r["id"] for r in have if r.get("recruiter")}
     out, sent, planned, decided = [], 0, 0, 0
     for r in have:
         kind, text, due = next_step(r, today, you["follow_ups"])
         if kind == "send" and (r["contact"]["email"].lower() in wrote):
             kind, text = "apply", "Already wrote to them"
-        out.append(r | {"fit": fit(r, q, cfg, today)[0], "next": {"kind": kind, "text": text}, "due": due, "written": bool(r["draft"]), "shared": shared(r["contact"].get("email", ""))})
+        out.append(r | {"fit": fit(r, q, cfg, today)[0], "next": {"kind": kind, "text": text}, "due": due, "written": bool(r["draft"]), "shared": shared(r["contact"].get("email", "")),
+                        "via": recruiters.get(agency(through(r["company"])), "")})
         first, applied = r["sent"][0] if r["sent"] else r.get("later") or {}, (r.get("applied") or "").startswith(day)
         sent += applied or first.get("at", "").startswith(day)
         planned += not r["sent"] and first.get("made", "").startswith(day)
@@ -452,7 +532,7 @@ def view(q: dict, you: dict) -> dict:
             r["next"]["text"] = "Write an email"
     for r in out:
         r["group"] = "needs" if r["due"] else "scheduled" if r["next"]["kind"] == "scheduled" else GROUPS.get(r["stage"], "closed")
-    return {"rows": out, "today": {"goal": you["goal"], "sent": sent, "planned": planned, "left": left, "ready": sum(r["next"]["text"] == "Ready to send" for r in out)}}
+    return {"rows": out, "ways": ways(have), "today": {"goal": you["goal"], "sent": sent, "planned": planned, "left": left, "ready": sum(r["next"]["text"] == "Ready to send" for r in out)}}
 
 
 def light(r: dict) -> dict:
@@ -463,7 +543,10 @@ def details(id: str, q: dict) -> dict:
     """One row with what its panel needs beyond the list."""
     have, today = rows(), date.today()
     r = find(have, id)
-    same = [{k: o[k] for k in ("id", "role", "stage")} for o in have if o is not r and finder.plain(o["company"]) == finder.plain(r["company"])]
+    agent = agency(through(r["company"]))
+    # A recruiter often names the company only later: the same title through the same recruiter may be a job that you have already.
+    same = [{k: o[k] for k in ("id", "role", "stage", "company")} for o in have if o is not r and (
+        finder.client(o["company"]) == finder.client(r["company"]) != "" or agent and agency(through(o["company"])) == agent and finder.words(o["role"]) == finder.words(r["role"]))]
     earlier = _wrote([o for o in have if o is not r]).get((r["contact"].get("email") or "-").lower())
     return r | {"why": fit(r, q, finder.jobber_cfg(q, {q["currency"]: 1}), today)[1], "same_company": same,
                 "wrote_before": earlier and {"id": earlier["id"], "company": earlier["company"], "role": earlier["role"], "planned": not earlier["sent"],

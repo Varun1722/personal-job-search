@@ -1,5 +1,5 @@
 // The dashboard: every application in one list, and a panel with everything about the one that is open.
-import { $, ago, api, attempt, dialog, field, h, icon, iconButton, initial, menu, moment, toast } from './ui.js';
+import { $, ago, api, attempt, dialog, field, go, h, icon, iconButton, initial, menu, moment, toast } from './ui.js';
 import { S, begin, refresh } from './state.js';
 import { drawEntry } from './entry.js';
 
@@ -23,7 +23,7 @@ export function draw(into) {
   main = into;
   main.replaceChildren(h('section', { class: 'page' },
     h('header', { class: 'top' }, h('h1', null, 'Pipeline'), h('button', { type: 'button', class: 'ghost small search-age', title: 'Search the job sites again', onclick: attempt(searchAgain) }, icon('again', 14), h('span')),
-      h('button', { type: 'button', class: 'plain', onclick: addCompany }, icon('plus', 14), 'Add company')),
+      h('button', { type: 'button', class: 'plain', onclick: () => addCompany() }, icon('plus', 14), 'Add company')),
     h('div', { class: 'split' },
       h('div', { class: 'list' },
         h('div', { class: 'bar' }, h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Show' }),
@@ -92,10 +92,16 @@ function drawList() {
 function nothing() {
   if (S.rows.length) return h('div', { class: 'none' }, h('h2', null, view.words ? 'Nothing found' : 'Nothing here'), h('p', null, view.words ? `No entry has “${view.words}”.` : 'Everything in this list is done.'));
   return h('div', { class: 'none' }, h('h2', null, 'Your applications go here'), h('p', null, 'Search the job sites, or add a company you already know.'),
-    h('div', { class: 'row' }, h('a', { class: 'main', href: '/?page=find', 'data-go': 'find' }, 'Find jobs'), h('button', { type: 'button', class: 'plain', onclick: addCompany }, 'Add company')));
+    h('div', { class: 'row' }, h('a', { class: 'main', href: '/?page=find', 'data-go': 'find' }, 'Find jobs'), h('button', { type: 'button', class: 'plain', onclick: () => addCompany() }, 'Add company')));
 }
 
-export const titleOf = (r) => (r.paper && r.contact.name) || r.company;  // a researcher goes by name: several can be at one university
+// A job that came through a recruiter says so in the name of its company: "Acme (via Some Agency)".
+const VIA = /\s*\(via ([^()]+)\)/, UNNAMED = 'Company not stated';
+export const viaOf = (r) => r.company.match(VIA)?.[1] ?? '';
+export const clientOf = (r) => r.company.replace(VIA, '').replace(UNNAMED, '').trim();
+
+// A researcher goes by name: several can be at one university. So does the recruiter, as long as nobody says which company it is.
+export const titleOf = (r) => (r.paper && r.contact.name) || (!clientOf(r) && viaOf(r) ? `Via ${viaOf(r)}` : r.company);
 
 export function logoOf(r) {
   const box = h('span', { class: 'logo', 'aria-hidden': 'true' }, initial(titleOf(r)));
@@ -109,7 +115,7 @@ export function fitBars(score) {
 }
 
 function line(r, first, last) {
-  const doing = working.get(r.id), who = (!r.paper && r.contact.name) || r.contact.email, title = titleOf(r), about = r.paper?.title ?? r.role;
+  const doing = working.get(r.id), who = (!r.paper && r.contact.name) || r.contact.email, title = titleOf(r), about = r.paper?.title ?? (r.role || (r.recruiter ? 'Recruiter' : ''));
   return h('tr', { class: `item${first ? ' first' : ''}${last ? ' last' : ''}${r.id === view.open ? ' open' : ''}${view.picked.has(r.id) ? ' picked' : ''}`, 'data-id': r.id,
     onclick(e) { if (e.target.closest('.box') || e.metaKey || e.ctrlKey) return; e.preventDefault(); open(r.id); } },
   h('td', { class: 'c-company' }, h('div', { class: 'who' },
@@ -240,7 +246,7 @@ export async function research(id) {
   const { company, contact: { email: before } } = row(id), { searcher, writer } = S.setup;
   const doing = (text) => { if (text) working.set(id, text); else working.delete(id); if ($('.list', main)) { drawList(); redraw(id); } };
   try {
-    doing(searcher ? `${searcher} is looking for someone in HR or a founder, and their own address. This takes about two minutes.` : 'Reading their website');
+    doing(searcher ? `${searcher} is looking for ${row(id).recruiter ? 'a recruiter there' : 'someone in HR or a founder'}, and their own address. This takes about two minutes.` : 'Reading their website');
     await api('contact', { id });
     await refresh();
     if (writer && row(id).contact.email && !row(id).written) {
@@ -256,16 +262,30 @@ export async function research(id) {
   doing(null);
 }
 
-function addCompany() {
-  dialog({ title: 'Add a company', hint: `${S.setup.searcher ? `${S.setup.searcher} finds out who to write to and writes the email.` : 'Reads their website for an address to write to.'} It waits in your pipeline, and nothing goes out until you send it.`,
-    fields: [field('Company', 'company', { required: true, autocomplete: 'off' }), h('div', { class: 'pair' }, field('Website', 'site', { placeholder: 'example.com' }), field('Role (optional)', 'role', { placeholder: 'AI engineer' })),
-      field('Link to the job (optional)', 'url', { placeholder: 'https://', type: 'url' }), field('Note (optional)', 'notes', { rows: 3, placeholder: 'Why you like it, a name you know' })],
-    button: 'Add', async save(given) {
-      const { id } = await api('add', given);
-      await refresh();
-      view.words = ''; view.tab = 'All'; $('.search input', main).value = '';
-      drawList();
-      open(id);
-      if (S.setup.searcher || given.site) research(id);
-    } });
+export const throughField = (now = '') => {
+  const names = [...new Set([now, ...S.rows.filter((r) => r.recruiter && r.group !== 'closed').map((r) => r.company)])].filter(Boolean).sort();
+  return names.length > 0 && field('Did a recruiter send it?', 'via', { value: now, options: [['', 'No'], ...names.map((n) => [n, `Yes, ${n}`])] });
+};
+export const companyField = (value, props) => field('Company', 'company', { value, autocomplete: 'off', ...props });
+/** What the form says, with the recruiter in the name of the company. Recruiters often do not say at first which company it is. */
+export const named = ({ via, ...given }) => ({ ...given, company: (given.company.trim() || UNNAMED) + (via ? ` (via ${via})` : '') });
+
+export async function added(given) {
+  const { id } = await api('add', given);
+  await refresh();
+  view.words = ''; view.tab = 'All';
+  if ($('.list', main)) { draw(main); open(id); } else go('pipeline', id);
+  return id;
+}
+
+export function addCompany({ company = '', notes = '', via = '' } = {}) {
+  dialog({ title: via ? `A job from ${via}` : 'Add a company', hint: via ? 'Leave the company empty if they have not told you yet. Ask before they send your resume there.'
+    : `${S.setup.searcher ? `${S.setup.searcher} finds out who to write to and writes the email.` : 'Reads their website for an address to write to.'} It waits in your pipeline, and nothing goes out until you send it.`,
+  fields: [companyField(company, { placeholder: via && 'Not told yet' }), h('div', { class: 'pair' }, field('Role' + (via ? '' : ' (optional)'), 'role', { placeholder: 'AI engineer', required: !!via }), field('Website (optional)', 'site', { placeholder: 'example.com' })), throughField(via),
+    field('Link to the job (optional)', 'url', { placeholder: 'https://', type: 'url' }), field('Note (optional)', 'notes', { rows: 3, value: notes, placeholder: 'Why you like it, a name you know' })],
+  button: 'Add', async save(given) {
+    if (!given.company.trim() && !given.via) throw new Error('Which company?');
+    const id = await added(named(given));
+    if (!given.via && (S.setup.searcher || given.site)) research(id);
+  } });
 }
