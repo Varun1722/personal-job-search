@@ -241,7 +241,7 @@ async save(given) {
 // ---------------- the rest ----------------
 
 function long(text) {
-  const all = h('p', { class: 'long short' }, text);
+  const all = h('p', { class: 'long short' }, text.split(/(https?:\/\/[^\s<>"')\]]*[^\s<>"')\].,;:!?])/).map((x, i) => i % 2 ? outside(x, x) : x));
   return [all, text.length > 330 && button('link small', 'Show all', (e) => { e.target.textContent = all.classList.toggle('short') ? 'Show all' : 'Show less'; })];
 }
 

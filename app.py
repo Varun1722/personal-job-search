@@ -31,7 +31,8 @@ from notion import NotionError, Tracker
 from store import load, save
 
 PORT = 8770
-KEYS = ("notion_token", "notion_database", "emailfinder_key", "serpapi_key", "exa_key", "adzuna_id", "adzuna_key", "openalex_key")
+KEYS = ("notion_token", "notion_database", "emailfinder_key", "serpapi_key", "exa_key", "adzuna_id", "adzuna_key", "openalex_key",
+        *(f"{ai}_{x}" for ai in outreach.APIS for x in ("key", "model")))
 DEFAULT_FORM = {"roles": [], "countries": [], "cities": [], "remote": True, "years": None, "min_salary": 0, "currency": "",
                 "days": 14, "exclude": ["intern", "internship", "trainee", "director", "head of", "vice president", "principal",
                                         "staff", "architect", "manager"],
@@ -389,13 +390,18 @@ def save_resume(body: dict) -> None:
 
 
 def connect(body: dict) -> dict:
-    k = load("keys.json", {}) | {n: str(body[n]).strip() for n in KEYS if body.get(n)}
+    k = load("keys.json", {}) | {n: str(body[n]).strip() for n in KEYS if body.get(n) or n.endswith("_model") and n in body}
     for n in body.get("forget") or []:
         k.pop(n, None)
     if body.get("emailfinder_key") and not outreach.efv(k["emailfinder_key"], "credits"):
         raise ValueError("Email Finder Verifier did not accept this key. Copy it once more, or try again later.")
+    ai = next((a for a in outreach.APIS if f"{a}_key" in body), "")
+    if ai:  # so that a wrong key, an unknown model or an empty account shows up now, and not at the first email
+        outreach.by_key(ai, "Answer with the word yes.", keys=k)
     name = Tracker(k["notion_token"], k.get("notion_database", "")).name if k.get("notion_token") and not body.get("forget") else ""
     save("keys.json", k)
+    if ai:
+        save_you({"ai": ai})
     return {"tracker": name}
 
 
@@ -453,7 +459,8 @@ def setup(asked: dict) -> dict:
     return {"form": DEFAULT_FORM | load("form.json", {}), "sources": finder.SOURCES, "connected": {n: bool(k.get(n)) for n in KEYS},
             "country_sites": finder.country_sites(), "countries": sorted(([c["name"], iso] for iso, c in finder.COUNTRIES.items())),
             "currencies": finder.CURRENCIES, "you": me, "gmail": k.get("gmail", ""), "ais": outreach.ais(), "writer": outreach.ais().get(outreach.chosen_ai(me), ""),
-            "searcher": outreach.ais().get(outreach.chosen_ai(me, web=True), ""), "stages": pipeline.STAGES}
+            "searcher": outreach.ais().get(outreach.chosen_ai(me, web=True), ""), "stages": pipeline.STAGES,
+            "models": {ai: [usual, k.get(f"{ai}_model", "")] for ai, (_, _, usual) in outreach.APIS.items()}}
 
 
 GET = {"/api/setup": setup, "/api/pipeline": the_list, "/api/entry": entry,

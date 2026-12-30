@@ -743,6 +743,59 @@ class Writing(Data):
         self.assertEqual(lines["codex"][1:6], ["exec", "--disable", "shell_tool", "--disable", "apps"])  # and no switch that this version does not know
         self.assertIn('web_search="disabled"', lines["codex"])
 
+    def by_key(self, *answers):
+        """APIs that answer with these, one after the other, each in the form that its documentation shows."""
+        post = mock.Mock(side_effect=[a if isinstance(a, Exception) else mock.Mock(ok="error" not in str(a), json=lambda a=a: a) for a in answers])
+        self.patch(requests, "post", post)
+        return post
+
+    CLAUDE = staticmethod(lambda *parts, stop="end_turn": {"content": [{"type": "text", "text": p} if isinstance(p, str) else p for p in parts], "stop_reason": stop})
+    OPENAI = staticmethod(lambda text: {"output": [{"type": "reasoning", "summary": []}, {"type": "message", "content": [{"type": "output_text", "text": text}]}]})
+    GEMINI = staticmethod(lambda text: {"steps": [{"type": "thought", "summary": [{"type": "text", "text": "{"}]}, {"type": "model_output", "content": [{"type": "text", "text": text}]}]})
+
+    def test_an_ai_with_your_key_writes(self):
+        store.save("keys.json", {"anthropic_key": "key-a", "openai_key": "key-o", "gemini_key": "key-g", "gemini_model": "another"})
+        said = '{"subject": "a", "body": "b"}'
+        asked = self.by_key(self.CLAUDE({"type": "thinking", "thinking": "{"}, said), self.OPENAI(said), self.GEMINI(said))
+        for ai, host, key, model in (("anthropic", "api.anthropic.com", "key-a", "claude-sonnet-5-6"), ("openai", "api.openai.com", "key-o", "gpt-6.2-sol"), ("gemini", "generativelanguage.googleapis.com", "key-g", "another")):
+            self.assertEqual(outreach.ask("Hi", ai), {"subject": "a", "body": "b"})
+            (address,), sent = asked.call_args
+            self.assertEqual((outreach.urlsplit(address).hostname, sent["json"]["model"], "tools" in sent["json"]), (host, model, False))  # it gets your facts, so it gets no tools
+            self.assertEqual([k for k in ("key-a", "key-o", "key-g") if k in str(sent["headers"])], [key])
+
+    def test_an_ai_with_your_key_searches(self):
+        store.save("keys.json", {"anthropic_key": "a", "openai_key": "o"})
+        search, found = {"type": "server_tool_use", "id": "1", "name": "web_search", "input": {}}, {"type": "web_search_tool_result", "tool_use_id": "1", "content": []}
+        asked = self.by_key(self.CLAUDE("I look for {first}.", search, stop="pause_turn"), self.CLAUDE(found, '{"website": "acme.test", ', '"about": "Maps."}'),
+                            self.OPENAI('{"website": "acme.test", "about": "Maps. ([acme.test](https://acme.test/a), [x.test](https://x.test))"}'))
+        want = {"website": "acme.test", "about": "Maps.", "seen": []}
+        self.assertEqual([outreach.ask("Hi", ai, web=True) for ai in ("anthropic", "openai")], [want, want])
+        again = asked.call_args_list[1].kwargs["json"]
+        self.assertEqual((again["messages"][1]["role"], again["messages"][1]["content"][1], len(again["tools"])), ("assistant", search, 2))  # it goes on where it stopped
+
+    def test_which_ai_is_used(self):
+        self.patch(outreach.shutil, "which", lambda command: None)
+        used = lambda ai="auto": (outreach.chosen_ai(ME | {"ai": ai}), outreach.chosen_ai(ME | {"ai": ai}, web=True))  # noqa: E731
+        self.assertEqual(used(), ("", ""))
+        store.save("keys.json", {"gemini_key": "g"})
+        self.assertEqual(used(), ("gemini", ""))  # Google's terms do not let it search
+        store.save("keys.json", {"gemini_key": "g", "openai_key": "o"})
+        self.assertEqual((used("gemini"), used("openai"), used("none")), (("gemini", "openai"), ("openai", "openai"), ("", "")))
+        self.patch(outreach.shutil, "which", lambda command: command == "claude")
+        self.assertEqual(used(), ("claude", "claude"))  # what you already pay for comes first
+
+    def test_an_ai_key_is_tried_before_it_is_saved(self):
+        refused = {"error": {"message": "This key is not valid."}}
+        self.by_key(refused, [refused], requests.Timeout(), requests.ConnectionError(), self.OPENAI("Yes"))
+        for ai, why in (("openai", "This key is not valid"), ("gemini", "This key is not valid"), ("anthropic", "took too long"), ("anthropic", "could not be reached")):
+            with self.assertRaisesRegex(outreach.AiError, why):
+                app.connect({f"{ai}_key": "wrong", f"{ai}_model": ""})
+        self.assertEqual((store.load("keys.json", {}), app.you()["ai"]), ({}, "auto"))
+        app.connect({"openai_key": " right ", "openai_model": ""})
+        self.assertEqual((store.load("keys.json", {})["openai_key"], app.you()["ai"], app.setup({})["models"]["openai"]), ("right", "openai", ["gpt-6.2-sol", ""]))
+        app.connect({"forget": ["openai_key", "openai_model"]})
+        self.assertEqual(store.load("keys.json", {}), {})
+
     def web(self, pages):
         """A web that has only these pages."""
         def get(url):

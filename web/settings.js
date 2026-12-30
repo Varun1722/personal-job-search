@@ -7,7 +7,7 @@ export function draw(into) {
   main = into;
   const at = main.querySelector('.scroll')?.scrollTop ?? 0;
   main.replaceChildren(h('section', { class: 'page' }, h('header', { class: 'top' }, h('h1', null, 'Settings')), h('div', { class: 'scroll' }, h('div', { class: 'cols' },
-    h('div', null, emails(), notion(), keys(), data()), h('div', null, gmail(), goal())))));
+    h('div', null, emails(), byKey(), notion(), keys(), data()), h('div', null, gmail(), goal())))));
   main.querySelector('.scroll').scrollTop = at;
 }
 export const changed = (what) => { if (what === 'setup' || what.ended) draw(main); };
@@ -20,10 +20,26 @@ function emails() {
   return h('section', { class: 'card rows' }, h('header', null, icon('mail'), h('h2', null, 'Your emails')), h('p', null, 'How every email reads that is written here.'),
     line('Signed with', me.sign_off || me.name || 'Your name', () => dialog({ title: 'Signed with', hint: 'It stands at the end of every email. Your links come below it.', fields: [field('', 'sign_off', { value: me.sign_off, placeholder: me.name || 'Your name', rows: 2, 'aria-label': 'Signed with' })], save: saveYou })),
     h('label', { class: 'line' }, h('span', { class: 'name' }, 'Who writes them'), h('span', { class: 'value' }, first ? h('select', { onchange: attempt((e) => saveYou({ ai: e.target.value })) },
-      [['auto', `Choose for me (${first})`], ...Object.entries(ais), ['none', 'No AI: a plain draft from my own facts']].map(([v, t]) => h('option', { value: v, selected: v === me.ai }, t))) : 'A plain draft from your own facts. With Claude Code, Codex or Antigravity on this computer, an AI can write them.')),
+      [['auto', `Choose for me (${first})`], ...Object.entries(ais), ['none', 'No AI: a plain draft from my own facts']].map(([v, t]) => h('option', { value: v, selected: v === me.ai }, t))) : 'A plain draft from your own facts. An AI can write them, with Claude Code, Codex or Antigravity on this computer or with an API key.')),
     writer && line('How they should sound', me.style || 'Short, plain, one question at the end', () => dialog({ title: 'How they should sound', hint: `${writer} follows this on top of its own rules.`, fields: [field('', 'style', { value: me.style, rows: 4, 'aria-label': 'How they should sound', placeholder: 'A little informal. Always mention that I can start right away.' })], save: saveYou }), !me.style),
     toggle('Attach your resume', 'attach', me.resume ? me.resume.name : 'Add it on the You page first'),
     toggle('Follow-ups', 'follow_ups', 'Ready for you after 4 days, and once more 8 days later. They stop when someone answers.'));
+}
+
+const APIS = [['openai', 'OpenAI', 'https://platform.openai.com/api-keys'], ['anthropic', 'Claude', 'https://platform.claude.com/settings/keys'], ['gemini', 'Gemini', 'https://aistudio.google.com/api-keys']];
+function byKey() {
+  const { connected, models } = S.setup;
+  return h('section', { class: 'card rows' }, h('header', null, icon('spark'), h('h2', null, 'AI with an API key')), h('p', null, 'Optional. For when Claude Code, Codex or Antigravity is not on this computer.'),
+    APIS.map(([ai, name, url]) => {
+      const key = `${ai}_key`, model = `${ai}_model`, [usual, chosen] = models[ai], here = connected[key];
+      return line(name, here ? 'Connected' : ai === 'gemini' ? 'Writes your emails. There is a free plan' : 'Finds people and writes your emails. You pay for what you use', () => {
+        const box = dialog({ title: name, button: 'Connect', hint: ai === 'gemini' ? 'It writes your emails, but does not look for people: Google does not let a program collect what its search finds. With a free key, Google may read and use what you send, and asks you not to send personal details that way. With a paid key it does not.'
+          : 'You pay for what you use: a cent or two for an email, and roughly 10 to 50 cents for finding someone at a company, because the AI reads many pages. You can set a monthly limit where you get the key.', fields: [
+          field('API key', key, { type: 'password', autocomplete: 'off', required: !here, placeholder: here ? 'Saved. Leave empty to keep it.' : '' }), field('Model (optional)', model, { value: chosen, placeholder: usual, autocomplete: 'off' }),
+          h('p', { class: 'small soft' }, 'Get a key at ', outside(url, new URL(url).hostname, icon('out', 11)), here && [' · ', h('button', { type: 'button', class: 'link small', onclick: attempt(async () => { await api('connect', { forget: [key, model] }); await loadSetup(); box.close(); toast('Forgotten'); }) }, 'Forget this key')])],
+        async save(given) { await api('connect', given); await loadSetup(); toast(`${S.setup.writer} writes your emails now`); } });
+      }, !here);
+    }));
 }
 
 function notion() {
