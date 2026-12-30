@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Opens Job Finder, or runs one command: ./start.sh daily, ./start.sh researchers "topic".
+# Opens Job Finder, or runs one command, like ./start.sh daily or ./start.sh pipeline. ./start.sh --help lists them.
 # The first run installs everything it needs inside this folder.
 set -e
 cd "$(dirname "$0")"

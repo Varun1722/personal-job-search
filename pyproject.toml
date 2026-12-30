@@ -1,7 +1,7 @@
 [project]
 name = "personal-job-search"
 version = "1.0.0"
-description = "Searches many job sites at once, and finds researchers to write to."
+description = "Searches many job sites at once, keeps track of your applications, and finds researchers to write to."
 requires-python = ">=3.11"
 dependencies = [
     "beautifulsoup4>=4.15",

@@ -23,9 +23,9 @@ import nodejs_wheel
 import requests
 
 import countries as sites
+from store import DATA
 
 HERE = Path(__file__).parent
-DATA = HERE / "data"  # everything private lives here; git ignores it
 CAREER_OPS = HERE / "vendor" / "career-ops"
 NODE = Path(nodejs_wheel.__file__).parent / ("node.exe" if os.name == "nt" else "bin/node")
 os.environ.setdefault("JOBBER_DATA", str(DATA))  # where jobber keeps its guest browser profile
@@ -47,6 +47,11 @@ SOURCES = {
     "exa": "Exa web search: companies' own job pages (needs an Exa key)",
     "adzuna": "Adzuna (needs a key)",
 }
+
+
+def site_name(source: str) -> str:
+    return SOURCES.get(source, source).split(":")[0].split(" (")[0]
+
 
 # ---------------- places ----------------
 
@@ -220,19 +225,49 @@ def judge(j: dict, q: dict, cfg: dict) -> dict | None:
     if pay_hi is not None:
         pay = f"{q['currency']} " + (f"{pay_lo:,.0f} to " if pay_lo and pay_lo != pay_hi else "") + f"{pay_hi:,.0f} a year"
     exp = blank if lo is None else f"{lo}-{hi}" if hi else f"{lo}+"
-    return dict(title=" ".join(title.split()), company=" ".join(str(j.get("company") or "").split()), location=j.get("location") or
+    company, about = " ".join(str(j.get("company") or "").split()), j.get("description") or ""
+    return dict(title=" ".join(title.split()), company=company, location=j.get("location") or
                 ("Remote" if j.get("remote") else "Not stated"), pay=pay, experience=exp, posted=j.get("posted"),
-                source=j["source"], url=url, notes="; ".join(notes), tip=j.get("note") or "", email=contact(j.get("description") or ""),
-                confirmed=(lo is not None) + (pay_hi is not None))
+                source=j["source"], url=url, notes="; ".join(notes), tip=j.get("note") or "", email=contact(about),
+                site=website(company, about), about=about[:3000], confirmed=(lo is not None) + (pay_hi is not None))
+
+
+NOT_FOR_JOBS = re.compile(r"accommodat|accessib|privacy|gdpr|dpo@|support|no-?reply|example|abuse|fraud|legal|disab", re.I)
+
+
+def addresses(text: str) -> list[str]:
+    """Every email address in a text. Reads "jane [at] acme [dot] com" too."""
+    text = re.sub(r"\s*[\[({<]\s*at\s*[\])}>]\s*", "@", text, flags=re.I)
+    text = re.sub(r"\s*[\[({<]\s*dot\s*[\])}>]\s*", ".", text, flags=re.I)
+    return re.findall(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", text, re.I)
 
 
 def contact(text: str) -> str:
-    """The address an ad gives for applying, if any. Reads "jane [at] acme [dot] com" too."""
-    text = re.sub(r"\s*[\[({<]\s*at\s*[\])}>]\s*", "@", text, flags=re.I)
-    text = re.sub(r"\s*[\[({<]\s*dot\s*[\])}>]\s*", ".", text, flags=re.I)
-    for m in re.finditer(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}", text, re.I):
-        if not re.search(r"accommodat|accessib|privacy|gdpr|dpo@|support|no-?reply|example|abuse|fraud|legal|disab", m[0], re.I):
-            return m[0]
+    """The address an ad gives for applying, if any."""
+    return next((a for a in addresses(text) if not NOT_FOR_JOBS.search(a)), "")
+
+
+_COMMON_ENDING = re.compile(r"(technolog(y|ies)|solutions?|software|systems?|services?|security|labs?|india|global|group|tech|infotech|consulting|digital|studios?|networks?|hq|app|ai)$")
+
+
+def _core(name: str) -> str:
+    """"quokkasolutions" -> "quokka", so that Quokka Solutions is recognised at quokka.com."""
+    while len(short := _COMMON_ENDING.sub("", name)) > 4 and short != name:
+        name = short
+    return name
+
+
+def website(company: str, text: str) -> str:
+    """The company's own website, when the ad names one that carries the company's name."""
+    whole = plain(re.sub(r"\(.*?\)", "", company))
+    name = _core(whole)
+    for host in re.findall(r"(?<![\w.])(?:[\w-]+\.)+(?!js\b|py\b)[a-z]{2,6}\b(?!@)", text) if len(name) > 2 else ():
+        labels = host.lower().split(".")
+        for i, label in enumerate(labels[:-1]):
+            ending, says = labels[i + 1:], re.sub(r"[\W_]", "", label)  # "com" or "co.in". In acme.greenhouse.io the site is not Acme's own
+            named = name in (_core(says), _core(re.sub(r"^(use|get|try|join)", "", says))) or whole == plain(".".join(labels[i:]))  # acme.com, getacme.com, or Acme.ai
+            if named and (len(ending) == 1 or len(ending) == 2 and max(map(len, ending)) < 4):
+                return ".".join(labels[i:])
     return ""
 
 

@@ -1,17 +1,64 @@
 """Run: uv run test_finder.py"""
+import http.client
+import json
+import re
 import tempfile
+import threading
 import unittest
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
+import requests
+
 import app
 import finder
+import mail
 import notion
+import outreach
+import pipeline
 import researchers
+import store
 
 FORM = {"roles": ["AI engineer", "data scientist"], "countries": ["IN"], "remote": True, "years": 2, "min_salary": 2100000,
         "currency": "INR", "days": 14, "exclude": ["intern"], "sources": ["indeed"], "save_max": 10}
+
+
+ME = outreach.YOU | {"name": "Sam Poe", "one_line": "I build search tools that people use every day.", "proudest": "My last one answers in 0.3 seconds.", "links": "sampoe.test"}
+
+
+class Data(unittest.TestCase):
+    """Runs with an empty data folder of its own."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.patch(store, "DATA", Path(folder.name))
+
+    def patch(self, target, name, new):
+        patch = mock.patch.object(target, name, new)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def row(self, **given):
+        """Puts one entry into the pipeline and returns its id."""
+        r = pipeline.new(**{"company": "Acme", "role": "AI engineer", "stage": "To apply", "contact": {"name": "Ann Roe", "email": "ann@acme.test", "checked": True}} | given)
+        with pipeline.changing() as have:
+            have.append(r)
+        return r["id"]
+
+    def now(self, id):
+        return pipeline.find(pipeline.rows(), id)
+
+    def step(self, id, after=0):
+        """(kind, text, whether it waits for you), so many days from now."""
+        return pipeline.next_step(self.now(id), date.today() + timedelta(days=after))
+
+
+def days_ago(n):
+    return (datetime.now() - timedelta(days=n)).isoformat(timespec="seconds")
 
 
 def judge(q=None, **job):
@@ -44,6 +91,11 @@ class Filters(unittest.TestCase):
         self.assertEqual(judge(description="Mail jane [at] acme [dot] com, not support@acme.com")["email"], "jane@acme.com")
         for text in ("privacy@acme.com or no-reply@acme.com", "Meet us @ the office. Apply online."):
             self.assertEqual(judge(description=text)["email"], "", text)
+
+    def test_website_of_the_company(self):
+        for company, text, want in (("Widgets Technologies Pvt. Ltd.", "See https://www.widgets.co.in/jobs", "widgets.co.in"), ("Quokka AI", "Write to jobs@usequokka.ai", "usequokka.ai"),
+                                    ("Zibble.ai (via Hirer)", "hirer.com, zibble.ai", "zibble.ai"), ("Acme", "acme.greenhouse.io, linkedin.com/company/acme and node.js", ""), ("Acme", "acmebank.com", "")):
+            self.assertEqual(finder.website(company, text), want, company)
 
     def test_town_on_a_national_board(self):
         place = lambda name, loc: finder.locate(finder.from_board({"location": loc}, name, "local")["location"])[0]  # noqa: E731
@@ -213,16 +265,12 @@ class CountrySites(unittest.TestCase):
         self.assertIsNone(finder.sites.ago(""))
 
 
-class Daily(unittest.TestCase):
+class Daily(Data):
     """What a morning run reports, over several days."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for target, name, new in ((app, "DATA", Path(folder.name)), (app, "run", {"sources": {"indeed": {"read": 5, "state": "done", "problems": []}}})):
-            patch = mock.patch.object(target, name, new)
-            patch.start()
-            self.addCleanup(patch.stop)
+        super().setUp()
+        self.patch(app, "run", {"sources": {"indeed": {"read": 5, "state": "done", "problems": []}}})
 
     def morning(self, day, *jobs):
         """(days searched, companies reported) on that day of May 2026."""
@@ -292,7 +340,328 @@ class Daily(unittest.TestCase):
             text = app.run_command(a)
         self.assertIn("1. [AI Engineer]", text)
         self.assertIn("Not saved to Notion: no access", text)
-        self.assertEqual((app.DATA / "new-jobs.md").read_text(encoding="utf-8"), text)
+        self.assertEqual((store.DATA / "new-jobs.md").read_text(encoding="utf-8"), text)
+        self.assertEqual([(r["company"], r["stage"]) for r in pipeline.rows()], [("Acme", "Found")])
+
+    def test_the_page_searches_once_a_day_if_asked(self):
+        class Asleep(Exception):
+            pass
+        self.patch(app.time, "sleep", mock.Mock(side_effect=Asleep))
+        store.save("form.json", finder.clean(FORM))
+        searched = []
+        for daily, last in ((False, days_ago(1)), (True, days_ago(1)), (True, days_ago(0))):
+            store.save("profile.json", {"daily": daily})
+            store.save("last.json", {"at": last})
+            with mock.patch.object(app, "start") as start, self.assertRaises(Asleep):
+                app.look_after()
+            searched.append(start.called)
+        self.assertEqual(searched, [False, True, False])
+
+
+class Applications(Data):
+    """From a found job to an offer."""
+
+    def view(self, **you):
+        return pipeline.view(finder.clean(FORM), ME | you)
+
+    def test_a_job_you_said_no_to_never_comes_back(self):
+        job = judge(posted=date.today().isoformat())
+        [r] = pipeline.add_found([job, job | {"url": "https://b.co/9"}])  # the same title at the same company
+        pipeline.update([r["id"]], {"stage": "Not interested"})
+        self.assertEqual(pipeline.add_found([job]), [])
+        self.assertEqual([x["stage"] for x in pipeline.rows()], ["Not interested"])
+
+    def test_results_nobody_looked_at_go_after_a_month(self):
+        old = days_ago(31)
+        for company, stage, updated in (("Ignored", "Found", old), ("Noted", "Found", days_ago(30)), ("Applied there", "Applied", old)):
+            self.row(company=company, stage=stage, created=old, updated=updated)
+        pipeline.add_found([])
+        self.assertEqual([r["company"] for r in pipeline.rows()], ["Noted", "Applied there"])
+
+    def test_undo_leaves_no_trace(self):
+        id = self.row(log=[{"at": days_ago(3), "what": "Added"}])
+        pipeline.update([id], {"stage": "Applied"})
+        self.assertTrue(self.now(id)["applied"])
+        pipeline.update([id], {"stage": "To apply"})
+        r = self.now(id)
+        self.assertEqual((r["stage"], r["applied"], [x["what"] for x in r["log"]]), ("To apply", None, ["Added"]))
+
+    def test_follow_ups_come_after_4_and_8_days_and_then_stop(self):
+        id = self.row()
+        pipeline.record_sent(id, "Hello", "First", "browser")
+        self.assertEqual((self.now(id)["stage"], [self.step(id, n)[0] for n in (0, 3, 4, 30)]), ("Contacted", ["wait", "wait", "follow", "follow"]))
+        pipeline.record_sent(id, "Re: Hello", "Second", "browser")
+        self.assertEqual([self.step(id, n)[0] for n in (7, 8)], ["wait", "follow"])
+        pipeline.record_sent(id, "Re: Hello", "Third", "browser")
+        self.assertEqual(self.step(id, 90), ("wait", "No answer yet", False))
+
+    def test_put_off(self):
+        id, soon = self.row(), (date.today() + timedelta(days=3)).isoformat()
+        pipeline.update([id], {"remind": {"on": soon, "what": ""}})
+        self.assertFalse(self.step(id)[2])
+        self.assertEqual(self.step(id, 3), ("send", "Email written", True))  # back with whatever it was waiting for
+        pipeline.update([id], {"remind": {"on": soon, "what": "Ask Ann"}})
+        self.assertEqual(self.step(id, 3), ("remind", "Ask Ann", True))
+        with self.assertRaisesRegex(ValueError, "date"):
+            pipeline.update([id], {"remind": {"on": "soon"}})
+
+    def test_an_interview_is_on_top_the_day_before(self):
+        on = date.today() + timedelta(days=2)
+        id = self.row(stage="Interview", remind={"on": f"{on}T16:00", "what": "Interview"})
+        self.assertEqual([self.step(id, n)[1:] for n in (0, 1, 3)],
+                         [(f"Interview {on.day} {on:%b} at 16:00", False), ("Interview tomorrow at 16:00", True), ("How did it go?", True)])
+
+    def message(self, kind="reply", sender="ann@acme.test", refs=()):
+        return {"id": "<m1>", "refs": list(refs), "from": sender, "kind": kind, "at": pipeline.stamp(), "text": "Yes"}
+
+    def test_an_answer_stops_the_follow_ups(self):
+        id = self.row()
+        pipeline.record_sent(id, "Hello", "First", "gmail", "<sent1>")
+        reply = self.message(sender="colleague@acme.test", refs=["<sent1>"])
+        self.assertEqual((pipeline.take_answers([reply]), pipeline.take_answers([reply])), (1, 0))  # the inbox is read again and again
+        self.assertEqual((self.now(id)["stage"], self.now(id)["reply"]["text"], self.step(id, 30)[1]), ("Replied", "Yes", "Answer them"))
+
+    def test_an_address_that_does_not_work(self):
+        id = self.row()
+        pipeline.record_sent(id, "Hello", "First", "gmail", "<sent1>")
+        pipeline.take_answers([self.message("bounce", refs=["<sent1>"])])
+        r = self.now(id)
+        self.assertEqual((r["stage"], r["sent"], r["contact"].get("email"), self.step(id)[1]), ("To apply", [], None, "Address is wrong"))
+
+    def test_somebody_who_is_away_gets_more_time(self):
+        id = self.row(stage="Contacted", sent=[{"at": days_ago(4), "to": "ann@acme.test", "subject": "", "body": "", "how": "gmail", "id": ""}])
+        self.assertEqual(self.step(id)[0], "follow")
+        pipeline.take_answers([self.message("away")])
+        self.assertEqual((self.step(id)[0], self.now(id)["stage"]), ("wait", "Contacted"))
+
+    def test_today_has_the_best_ones_and_each_person_once(self):
+        ids = [self.row(), self.row(role="Data scientist"), self.row(company="Beta", role="Senior AI engineer", contact={"email": "b@beta.test", "checked": True}),
+               self.row(company="Gamma", role="Cook", contact={"email": "c@gamma.test", "checked": True})]
+        texts = lambda seen: [next(r["next"]["text"] for r in seen["rows"] if r["id"] == i) for i in ids]  # noqa: E731
+        self.assertEqual(texts(self.view(goal=2)), ["Ready to send", "Email written", "Ready to send", "Email written"])
+        pipeline.record_sent(ids[0], "Hello", "First", "browser")
+        seen = self.view(goal=2)
+        self.assertEqual((seen["today"], texts(seen)[1:]), ({"goal": 2, "sent": 1, "ready": 1}, ["Already wrote to them", "Ready to send", "Email written"]))
+        self.assertEqual(self.view(one_line="", proudest="")["today"]["ready"], 0)  # there is nothing to say about you yet
+
+    def test_a_draft_with_open_parts_is_not_ready(self):
+        id = self.row(paper={"title": "Fast Things", "url": "https://x.test/1"})
+        said = lambda: self.view()["rows"][0]["next"]["text"]  # noqa: E731
+        self.assertEqual(said(), "Finish the email")
+        pipeline.update([id], {"draft": {"subject": "Fast Things", "body": "Dear Ann, [your question]"}})
+        self.assertEqual(said(), "Finish the email")
+        pipeline.update([id], {"draft": {"subject": "Fast Things", "body": "Dear Ann, why is it fast?"}})
+        self.assertEqual(said(), "Ready to send")
+
+    def test_fit(self):
+        q = finder.clean(FORM)
+        score = lambda **job: pipeline.fit(pipeline.new(company="Acme", **job), q, finder.jobber_cfg(q, {"INR": 1}), date.today())[0]  # noqa: E731
+        good = dict(role="AI Engineer", experience="2-4", pay="₹25-36 LPA", posted=date.today().isoformat())
+        self.assertEqual(score(**good), 90)  # 100 with an address
+        for worse in ({"role": "Sales manager"}, {"role": "Senior AI Engineer"}, {"experience": "6-8"}, {"pay": "8-12 LPA"}, {"posted": "2020-01-01"}, {"priority": "Low"}):
+            self.assertLess(score(**good | worse), 90, worse)
+        self.assertIsNone(score())
+
+    def test_a_tracker_comes_in(self):
+        pipeline.add_found([judge(title="AI Engineer")])
+        self.row(company="Busy", stage="Interview")
+        table = [{"Company": "Acme", "Position": "AI Engineer", "Stage": "Applied", "Contact": "Ann Roe, founder", "Email": "ann@acme.com, jobs@acme.com", "Notes": "Met her"},
+                 {"Company": "Busy", "Position": "AI engineer", "Stage": "Found"}, {"Company": "Other", "Stage": "Discard", "Link": "javascript:alert(1)"}, {"Company": ""}]
+        self.assertEqual((pipeline.bring_in(table), pipeline.bring_in(table)), (2, 0))
+        rows = {r["company"]: r for r in pipeline.rows()}
+        self.assertEqual({c: r["stage"] for c, r in rows.items()}, {"Acme": "Applied", "Busy": "Interview", "Other": "Not interested"})
+        acme = rows["Acme"]
+        self.assertEqual((acme["contact"]["name"], acme["contact"]["email"], acme["site"], acme["notes"]), ("Ann Roe", "ann@acme.com", "acme.com", "Met her\nMore addresses: jobs@acme.com"))
+        self.assertEqual(rows["Other"]["url"], "")
+
+    def test_wrong_input(self):
+        id = self.row()
+        for bad in ({"stage": "Hired"}, {"site": "not a site"}, {"url": "javascript:alert(1)"}, {"contact": {"email": "ann at acme"}}, {"id": "x"}):
+            with self.assertRaises(ValueError, msg=bad):
+                pipeline.update([id], bad)
+        with self.assertRaisesRegex(ValueError, "Already in your pipeline, under To apply"):
+            pipeline.add({"company": "ACME", "role": "AI Engineer"})
+
+    def test_a_damaged_file_is_never_overwritten(self):
+        file = store.DATA / "pipeline.json"
+        file.write_text("[{", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "backup"):
+            pipeline.add({"company": "Acme"})
+        self.assertEqual(file.read_text(encoding="utf-8"), "[{")
+
+    def test_the_first_change_of_a_day_keeps_a_copy(self):
+        for company in ("One", "Two", "Three"):
+            pipeline.add({"company": company})
+        [copy] = (store.DATA / "backup").iterdir()
+        self.assertEqual([r["company"] for r in json.loads(copy.read_text(encoding="utf-8"))], ["One"])
+
+    def test_commands(self):
+        def run(*words):
+            with mock.patch("sys.argv", ["app.py", *words]):
+                return app.run_command(app.command_line())
+        store.save("form.json", finder.clean(FORM))
+        id = re.search(r"id (\w+)", run("add", '{"company": "Acme", "role": "AI engineer"}'))[1]
+        run("update", id, '{"stage": "Applied"}')
+        self.assertIn(f"## Waiting for an answer (1)\n\n- {id}: Acme, AI engineer. Applied. fit ", run("pipeline"))
+        self.assertEqual(json.loads(run("pipeline", "--json"))[0]["stage"], "Applied")
+
+
+class Writing(Data):
+    ACME = pipeline.new(company="Acme (via Some Recruiter)", role="AI engineer", contact={"name": "Dr. Ann Roe", "email": "ann@acme.test"})
+
+    def test_a_draft_without_ai(self):
+        d = outreach.draft(self.ACME, ME)
+        self.assertTrue(d["body"].startswith("Hi Ann,\n\nI saw the AI engineer opening at Acme and"), d["body"])
+        self.assertEqual(pipeline.gaps(d["body"]), [])
+        self.assertTrue(pipeline.gaps(outreach.draft(self.ACME, outreach.YOU)["body"]))  # nothing is known about you, so that part is left to you
+        self.assertEqual(outreach.draft(self.ACME | {"sent": [{"subject": "Hello", "body": d["body"]}]}, ME)["subject"], "Re: Hello")
+        on_linkedin = outreach.draft(self.ACME | {"contact": {"name": "Hiring team", "profile": "https://x.test/a"}}, ME)["body"]
+        self.assertTrue(on_linkedin.startswith("Hi there, ") and len(on_linkedin) <= 300, on_linkedin)
+
+    def test_an_ai_with_your_facts_has_no_tools(self):
+        self.patch(outreach.shutil, "which", lambda command: command)
+        answer = mock.Mock(stdout='shell_tool stable true\napps stable true\n{"subject": "a", "body": "b"}', stderr="")
+        with mock.patch.object(outreach.subprocess, "run", return_value=answer) as ran:
+            for command in outreach.AIS:
+                self.assertEqual(outreach.ask("Hi", command), {"subject": "a", "body": "b"})
+        lines = {c.args[0][0]: c.args[0] for c in ran.call_args_list}
+        self.assertEqual(lines["claude"][lines["claude"].index("--tools") + 1], "")
+        self.assertEqual(lines["codex"][1:6], ["exec", "--disable", "shell_tool", "--disable", "apps"])  # and no switch that this version does not know
+        self.assertIn('web_search="disabled"', lines["codex"])
+
+    def web(self, pages):
+        """A web that has only these pages."""
+        def get(url):
+            if url not in pages:
+                raise requests.HTTPError("404")
+            return mock.Mock(text=pages[url], url=url)
+        self.patch(outreach, "_get", get)
+        self.patch(outreach.time, "sleep", lambda seconds: None)
+
+    def test_the_hiring_address_on_their_website(self):
+        self.web({"https://acme.test/": '<meta name="description" content="Acme makes tools."><a href="/contact">Contact</a><a href="https://other.test/jobs">Jobs</a>',
+                  "https://acme.test/contact": "sales@acme.test info@acme.test careers [at] acme [dot] test jo@partner.test", "https://other.test/jobs": "x@acme.test"})
+        got = outreach.look("acme.test")
+        self.assertEqual((got["about"], [a for a, _ in got["found"]]), ("Acme makes tools.", ["careers@acme.test", "info@acme.test"]))
+        self.web({"https://acme.test/robots.txt": "User-agent: *\nDisallow: /", "https://acme.test/": "careers@acme.test"})
+        with self.assertRaisesRegex(RuntimeError, "asks programs not to read it"):
+            outreach.look("acme.test")
+
+    def test_an_address_the_ai_made_up_is_not_trusted(self):
+        said = {"website": "https://acme.test", "name": "Ann Roe", "email": "ann@acme.test", "email_page": "https://acme.test/team"}
+        self.patch(outreach, "chosen_ai", lambda you, web=False: "claude")
+        self.patch(outreach, "ask", lambda *a, **kw: said)
+        for team, want in (("Ann Roe, founder", ("ann@acme.test", False)), ("Ann Roe: ann@acme.test", ("ann@acme.test", True)), ("Write to hello@acme.test", ("hello@acme.test", True))):
+            self.web({"https://acme.test/": '<a href="/team">Team</a>', "https://acme.test/team": team})
+            contact = outreach.find_contact(pipeline.new(company="Acme"), ME)["contact"]
+            self.assertEqual((contact["email"], contact["checked"]), want)
+
+    def test_pages_on_this_computer_and_network_are_never_read(self):
+        at = lambda ip: [(0, 0, 0, "", (ip, 0))]  # noqa: E731
+        moved = mock.Mock(is_redirect=True, headers={"Location": "http://router.test/"})
+        for ips, asked in ((["127.0.0.1"], 0), (["192.168.1.1"], 0), (["169.254.169.254"], 0), (["::1"], 0), (["93.184.216.34", "10.0.0.1"], 1)):
+            with mock.patch.object(outreach.socket, "getaddrinfo", side_effect=map(at, ips)), mock.patch.object(requests, "get", return_value=moved) as get, \
+                    self.assertRaises(requests.RequestException):
+                outreach._get("https://acme.test/")
+            self.assertEqual(get.call_count, asked, ips)
+
+    def prepare(self, find, goal=2):
+        store.save("profile.json", {"one_line": "I build tools.", "goal": goal})
+        self.patch(outreach, "chosen_ai", lambda you, web=False: "claude")
+        self.patch(outreach, "find_contact", find)
+        self.patch(outreach, "write", lambda r, me: {"subject": "Hello", "body": f"Hi {r['company']}"})
+        app.do_prepare()
+
+    def test_prepares_as_many_as_are_left_for_today(self):
+        ids = [self.row(company=c, role=role, contact=contact) for c, role, contact in (
+            ("Has address", "AI engineer", {"email": "a@a.test", "checked": True}), ("Nobody there", "AI engineer", {}), ("Found", "AI engineer", {}), ("Later", "Cook", {}))]
+
+        def find(r, me):
+            if r["company"] == "Nobody there":
+                raise RuntimeError("Nobody found")
+            return {"contact": {"email": "b@b.test"}}
+        self.prepare(find)
+        self.assertEqual([(bool(self.now(i)["draft"]), bool(self.now(i).get("searched"))) for i in ids], [(True, False), (False, True), (True, True), (False, False)])
+
+    def test_an_ai_that_does_not_work_stops_the_preparing(self):
+        ids = [self.row(company=c, contact={}) for c in "ABC"]
+        find = mock.Mock(side_effect=outreach.AiError("Limit reached"))
+        with self.assertRaisesRegex(RuntimeError, "Limit reached"):
+            self.prepare(find)
+        self.assertEqual((find.call_count, [self.now(i).get("searched") for i in ids]), (2, [None] * 3))  # they are looked for again next time
+
+
+class Mail(unittest.TestCase):
+    def incoming(self, text="Yes", kind="plain", **headers):
+        m = EmailMessage()
+        for name, value in headers.items():
+            m[name.replace("_", "-")] = value
+        m.set_content(text, subtype=kind)
+        return m
+
+    def test_what_an_email_in_the_inbox_is(self):
+        kind = lambda **headers: (mail.classify(self.incoming(**headers), {"<sent1>"}, {"ann@acme.test"}) or {}).get("kind")  # noqa: E731
+        ann, robot = "Ann <ann@acme.test>", "mailer-daemon@googlemail.com"
+        self.assertEqual([kind(From=ann), kind(From="boss@acme.test", References="<x> <sent1>")], ["reply", "reply"])
+        self.assertEqual([kind(From="shop@shop.test"), kind(From=ann, Precedence="bulk"), kind(From=robot, X_Failed_Recipients="else@x.test")], [None] * 3)
+        self.assertEqual([kind(From=ann, Auto_Submitted="auto-replied"), kind(From=ann, Subject="Out of office: Hello")], ["away", "away"])
+        self.assertEqual(kind(From=robot, X_Failed_Recipients="ann@acme.test"), "bounce")
+
+    def test_only_the_new_words_of_an_answer(self):
+        for text in ("Yes!\n\nOn Mon, 4 May 2026 at 10:00, Sam Poe <sam@x.test>\nwrote:\n> Hi", "Yes!\n-----Original Message-----\nFrom: Sam", "Yes!\n> Hi Ann"):
+            self.assertEqual(mail.said(self.incoming(text)), "Yes!", text)
+        self.assertEqual(mail.said(self.incoming('<div>Yes!<br></div><div class="gmail_quote">Hi</div>', "html")), "Yes!")
+
+    def test_a_follow_up_stays_in_the_thread(self):
+        m = mail.build(("Sam Poe", "sam@x.test"), "ann@acme.test", "Re: Hello", "1 < 2\nBye", ["<a>", "<b>"])
+        self.assertEqual((m["In-Reply-To"], m["References"]), ("<b>", "<a> <b>"))
+        self.assertIn("1 &lt; 2<br>Bye", m.get_body(("html",)).get_content())
+
+
+class Page(Data):
+    """The real server on a free port."""
+
+    def setUp(self):
+        super().setUp()
+        self.server = app.ThreadingHTTPServer(("127.0.0.1", 0), app.Page)
+        self.patch(app, "PORT", self.server.server_port)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def ask(self, path, body=None, **headers):
+        """(status, answer)"""
+        c = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
+        c.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), {"Content-Type": "application/json"} | headers)
+        r = c.getresponse()
+        text = r.read().decode()
+        c.close()
+        return r.status, json.loads(text) if text.startswith("{") else text
+
+    def test_only_this_page_gets_in(self):
+        store.save("keys.json", {"gmail": "sam@x.test", "gmail_password": "secret-word"})
+        self.assertEqual(self.ask("/")[0], 200)
+        self.assertNotIn("secret-word", json.dumps(self.ask("/api/setup")))
+        for path, body, headers, want in (("/", None, {"Host": "evil.test"}, 403), ("/api/add", {"company": "X"}, {"Origin": "https://evil.test"}, 403),
+                                          ("/api/add", {"company": "X"}, {"Content-Type": "text/plain"}, 415), ("/../data/keys.json", None, {}, 404), ("/app.py", None, {}, 404)):
+            self.assertEqual(self.ask(path, body, **headers)[0], want, (path, headers))
+        self.assertEqual(pipeline.rows(), [])
+
+    def test_a_double_click_sends_once(self):
+        store.save("keys.json", {"gmail": "sam@x.test", "gmail_password": "p"})
+        self.patch(mail, "send", mock.Mock(return_value="<sent1>"))
+        message = {"id": self.row(), "after": 0, "how": "gmail", "subject": "Hello", "body": "Hi Ann"}
+        with ThreadPoolExecutor(5) as pool:
+            codes = sorted(pool.map(lambda _: self.ask("/api/send", message)[0], range(5)))
+        self.assertEqual((codes, mail.send.call_count, len(pipeline.rows()[0]["sent"])), ([200, 400, 400, 400, 400], 1, 1))
+
+    def test_what_is_not_ready_is_not_sent(self):
+        self.patch(mail, "send", mock.Mock())
+        id = self.row()
+        for how, body, want in (("gmail", "Hi [your question]", "First replace [your question]"), ("gmail", "Hi", "Connect Gmail first."), ("browser", " ", "The email is empty.")):
+            status, said = self.ask("/api/send", {"id": id, "after": 0, "how": how, "subject": "Hello", "body": body})
+            self.assertEqual((status, said["error"][:len(want)]), (400, want))
+        self.assertEqual((mail.send.called, self.now(id)["stage"]), (False, "To apply"))
 
 
 class Researchers(unittest.TestCase):

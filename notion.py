@@ -1,4 +1,4 @@
-"""Writes jobs to a Notion database. Only adds rows: never edits rows, columns or stages."""
+"""Reads and writes a Notion database of jobs. Only adds rows: never edits rows, columns or stages."""
 from __future__ import annotations
 
 import re
@@ -13,6 +13,16 @@ API = "https://api.notion.com/v1"
 
 class NotionError(Exception):
     pass
+
+
+def _text(p: dict) -> str:
+    """What a cell shows."""
+    v = p.get(p["type"])
+    if p["type"] in ("title", "rich_text"):
+        return "".join(t["plain_text"] for t in v or [])
+    if p["type"] in ("select", "status", "date"):
+        return (v or {}).get("start" if p["type"] == "date" else "name") or ""
+    return v if isinstance(v, str) else ""
 
 
 class Tracker:
@@ -47,25 +57,36 @@ class Tracker:
             detail = ""
         raise NotionError(hint or f"Notion error {r.status_code}: {detail[:300]}")
 
-    def existing(self) -> tuple[set[str], set[str]]:
-        """(keys of every job in the tracker, whatever its stage; their links)."""
-        fields = [n for n in {self.title, "Position", "Link"} if n in self.columns]
-        seen, links, cursor = set(), set(), None
+    def rows(self, *only: str):
+        """Every row as {column: text}, or only these columns. The title column is always called Company."""
+        fields, cursor = [n for n in only if n in self.columns], None
         while True:
             page = self._call("POST", f"/data_sources/{self.source}/query", params=[("filter_properties", f) for f in fields],
                               json={"page_size": 100, **({"start_cursor": cursor} if cursor else {})})
             for row in page["results"]:
-                p = row["properties"]
-                text = lambda n: "".join(t["plain_text"] for t in (p.get(n) or {}).get((p.get(n) or {}).get("type"), []) or [])  # noqa: E731
-                link = (p.get("Link") or {}).get("url") or ""
-                seen |= keys(text(self.title), text("Position"), link)
-                links.add(link)
+                texts = {n: _text(p) for n, p in row["properties"].items()}
+                yield texts | {"Company": texts.get(self.title, "")}
             cursor = page.get("next_cursor")
             if not cursor:
-                return seen, links - {""}
+                return
+
+    def existing(self) -> tuple[set[str], set[str]]:
+        """(keys of every job in the tracker, whatever its stage; their links)."""
+        seen, links = set(), set()
+        for r in self.rows(self.title, "Position", "Link"):
+            seen |= keys(r["Company"], r.get("Position", ""), r.get("Link", ""))
+            links.add(r.get("Link", ""))
+        return seen, links - {""}
+
+    def _stage(self, stage: str) -> str:
+        """The tracker's own word for a stage: new ones are never added to it."""
+        column = self.columns.get("Stage", {})
+        theirs = {o["name"].lower(): o["name"] for o in (column.get(column.get("type")) or {}).get("options", [])}
+        near = {"Contacted": "applied", "Replied": "applied", "Not interested": "discard"}.get(stage, "")
+        return theirs.get(stage.lower()) or theirs.get(near) or "Found"
 
     def add(self, job: dict) -> None:
-        values = {"Company": job["company"] or "Not stated", "Position": job["title"], "Stage": "Found", "Link": job["url"],
+        values = {"Company": job["company"] or "Not stated", "Position": job["title"], "Stage": self._stage(job.get("stage", "Found")), "Link": job["url"],
                   "Location": job["location"], "Pay": job["pay"], "Experience asked": job["experience"], "Posted": job["posted"],
                   "Source": job["source"], "Notes": job["notes"], "Email": job.get("email")}
         if "Position" not in self.columns:

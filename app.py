@@ -1,26 +1,33 @@
-"""Job Finder: a local page to search many job sites at once, save the matches to Notion, and find researchers to write to.
+"""Job Finder: a local page that finds jobs and people to write to, and keeps track of every application.
 
-`daily` and `researchers` do the same from a terminal or an AI app, and print the result.
+The commands do the same from a terminal or an AI app, and print the result: `daily`, `researchers`, `pipeline`, `add` and `update`.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import json
 import os
 import sys
 import threading
+import time
 import webbrowser
 from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
 
 import requests
 
 import finder
+import mail
+import outreach
+import pipeline
 import researchers
-from finder import DATA
+import store
 from notion import NotionError, Tracker
+from store import load, save
 
 PORT = 8770
 KEYS = ("notion_token", "notion_database", "serpapi_key", "exa_key", "adzuna_id", "adzuna_key", "openalex_key")
@@ -28,24 +35,26 @@ DEFAULT_FORM = {"roles": [], "countries": [], "cities": [], "remote": True, "yea
                 "days": 14, "exclude": ["intern", "internship", "trainee", "director", "head of", "vice president", "principal",
                                         "staff", "architect", "manager"],
                 "sources": ["linkedin", "indeed", "naukri", "startups", "remote", "local", "companies", "fair"], "save_max": 100}
+WEB = Path(__file__).parent / "web"
+KINDS = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
+FILES = {f"/{f.relative_to(WEB).as_posix()}": f for f in WEB.rglob("*") if f.suffix in KINDS}
 
-busy = threading.Lock()
-run = {"active": False, "step": "", "error": "", "sources": {}}
-
-
-def load(name: str, default):
-    try:
-        return json.loads((DATA / name).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return default
+busy, sending = threading.Lock(), threading.Lock()
+run = {"active": False, "what": "", "step": "", "error": "", "sources": {}, "stop": False}
+inbox = {"at": "", "error": ""}
 
 
-def store(name: str, value) -> None:
-    DATA.mkdir(mode=0o700, exist_ok=True)
-    tmp = DATA / f"{name}.tmp"
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
-        json.dump(value, f, ensure_ascii=False, indent=1)
-    tmp.replace(DATA / name)
+def now() -> str:
+    return datetime.now().isoformat(timespec="minutes")
+
+
+def form() -> dict:
+    q = DEFAULT_FORM | load("form.json", {})
+    return q | {"currency": q["currency"] or "USD"}
+
+
+def you() -> dict:
+    return outreach.YOU | load("profile.json", {})
 
 
 def tracker() -> Tracker | None:
@@ -53,43 +62,82 @@ def tracker() -> Tracker | None:
     return Tracker(k["notion_token"], k.get("notion_database", "")) if k.get("notion_token") else None
 
 
-def save_rows(t: Tracker, last: dict, limit: int) -> None:
-    """Add up to `limit` unsaved results. Progress is stored per row, so a failure never causes duplicates."""
-    todo = [r for r in last["results"] if not r.get("saved")][:limit]
-    try:
-        for i, r in enumerate(todo, 1):
-            run["step"] = f"Saving to Notion: {i} of {len(todo)}"
-            t.add(r)
-            r["saved"] = True
-    finally:
-        store("last.json", last)
+def to_notion(t: Tracker, rows: list[dict]) -> None:
+    for i, r in enumerate(rows, 1):
+        run["step"] = f"Saving to Notion: {i} of {len(rows)}"
+        t.add(r | {"title": r["role"], "notes": "\n".join(filter(None, (r["hints"], r["notes"]))), "email": r["contact"].get("email")})
 
+
+# ---------------- work that takes a while, one at a time ----------------
 
 def do_search(q: dict, choose=lambda found: found) -> list[dict]:
-    """Search, keep what `choose` picks, and save it."""
+    """Search, keep what `choose` picks, and put it into the pipeline."""
     run["sources"] = {}
     run["step"] = "Reading your Notion tracker"
     t = tracker()
     known, links = t.existing() if t else (set(), set())
     run["step"] = "Searching. This takes 4 to 8 minutes for one country, and about a minute more for each extra one."
     results = choose(finder.search(q, load("keys.json", {}), run["sources"], known, links))
-    last = {"at": datetime.now().isoformat(timespec="minutes"), "sources": run["sources"], "results": results}
-    store("last.json", last)
+    fresh = pipeline.add_found(results)
+    save("last.json", {"at": now(), "sources": run["sources"], "found": len(results), "new": len(fresh)})
     if t and q["save_max"]:
-        save_rows(t, last, q["save_max"])
+        to_notion(t, fresh[:q["save_max"]])
     return results
 
 
-def do_save(limit: int) -> None:
-    t, last = tracker(), load("last.json", {"results": []})
+def do_save(ids: list[str]) -> None:
+    """Copy pipeline entries to Notion, leaving out what is there already."""
+    t = tracker()
     if not t:
         raise NotionError("Connect Notion first.")
     run["step"] = "Reading your Notion tracker"
     known, _ = t.existing()
-    for r in last["results"]:
-        if finder.keys(r["company"], r["title"], r["url"]) & known:
-            r["saved"] = True
-    save_rows(t, last, limit)
+    to_notion(t, [r for r in pipeline.rows() if r["id"] in ids and not finder.keys(r["company"], r["role"], r["url"]) & known])
+
+
+def do_bring_in() -> None:
+    t = tracker()
+    if not t:
+        raise NotionError("Connect Notion first.")
+    run["step"] = "Reading your Notion tracker"
+    pipeline.bring_in(list(t.rows()))
+
+
+def do_prepare() -> None:
+    """Get as many emails ready as are left for today: the best fits first, who to write to, then the email."""
+    me, q = you(), form()
+    if not (me["one_line"] or me["proudest"]):
+        raise RuntimeError("First fill in “You in one line” on the You page. Every email is built on it.")
+    writer, searcher, seen = outreach.chosen_ai(me), outreach.chosen_ai(me, web=True), pipeline.view(q, me)
+    want, ready, looked, trouble = me["goal"] - seen["today"]["sent"], 0, 0, 0
+    if want < 1:
+        raise RuntimeError("You already reached today's number. You can raise it in Settings.")
+    wrote_to = {finder.plain(r["company"]) for r in seen["rows"] if r["sent"]}
+    picked = [r for r in seen["rows"] if r["next"]["text"] == "Ready to send"]
+    others = [r for r in seen["rows"] if r["next"]["kind"] in ("apply", "contact") and not (r["contact"].get("email") or r.get("skip") or r.get("searched"))
+              and (r["site"] or searcher) and finder.plain(r["company"]) not in wrote_to]
+    for r in sorted(picked, key=pipeline.best_first) + sorted(others, key=pipeline.best_first):
+        if run["stop"] or ready >= want or looked >= 2 * want:  # a search for a contact takes a minute of your AI plan: do not go on for ever
+            break
+        run["step"] = f"{ready} of {want} emails ready. Now: {r['company']}"
+        try:
+            if not r["contact"].get("email"):
+                looked += 1
+                pipeline.update([r["id"]], outreach.find_contact(r, me) | {"searched": True})
+                r = pipeline.find(pipeline.rows(), r["id"])
+            if r["contact"].get("email") and r["contact"].get("checked", True):
+                if writer and not r["draft"]:
+                    pipeline.update([r["id"]], {"draft": outreach.write(r, me)})
+                ready += 1
+            trouble = 0
+        except outreach.AiError:  # one odd answer is passed over, two in a row mean that the AI does not work right now
+            trouble += 1
+            if trouble == 2:
+                raise
+        except (RuntimeError, ValueError, requests.RequestException):  # nobody found there: go on with the next one
+            pipeline.update([r["id"]], {"searched": True})
+    if not ready and not run["stop"]:
+        raise RuntimeError("No email could be prepared. Add a contact or a website to the companies you like most, then try again.")
 
 
 # ---------------- only what is new since the last run ----------------
@@ -114,14 +162,13 @@ def only_new(found: list[dict]) -> list[dict]:
         if first == today and (r["posted"] or before):
             new.append(r)
     month_ago = (date.today() - timedelta(days=30)).isoformat()
-    store("seen.json", {"runs": [*before[-1:], today], "jobs": {k: days for k, days in jobs.items() if days[1] >= month_ago}})
+    save("seen.json", {"runs": [*before[-1:], today], "jobs": {k: days for k, days in jobs.items() if days[1] >= month_ago}})
     return new
 
 
 def report(results: list[dict], sources: dict) -> str:
     """The new jobs as Markdown, for a terminal, an email or an AI app."""
-    day, tidy = date.today(), lambda s: s.replace("[", "(").replace("]", ")")
-    label = lambda s: finder.SOURCES.get(s, s).split(":")[0].split(" (")[0]  # noqa: E731
+    day, tidy, label = date.today(), lambda s: s.replace("[", "(").replace("]", ")"), finder.site_name
     out = [f"# {len(results) or 'No'} new job{'' if len(results) == 1 else 's'}, {day.day} {day:%B %Y}", ""]
     for i, r in enumerate(results, 1):
         facts = [r["company"] or "company not stated", r["location"], *(x for x in (r["pay"], r["experience"] + " years") if not x.startswith("Not "))]
@@ -140,8 +187,8 @@ def do_people(topic: str, years: int, people: int = 20) -> list[dict]:
     try:
         found = researchers.find(topic, years, people, key, cache, lambda line: run.update(step=line))
     finally:
-        store("papers.json", cache)
-    store("people.json", {"topic": topic, "at": datetime.now().isoformat(timespec="minutes"), "people": found})
+        save("papers.json", cache)
+    save("people.json", {"topic": topic, "at": now(), "people": found})
     return found
 
 
@@ -149,8 +196,8 @@ def people_report(topic: str, people: list[dict]) -> str:
     out = [f"# {len(people)} people who publish on {topic}", ""]
     for i, p in enumerate(people, 1):
         where = ", ".join(filter(None, (p["where"], p["country"])))
-        mail = f"{p['email']} (printed on {p['email_from']['url']})" if p["email"] else "no address on the papers read"
-        out += [f"{i}. {p['name']}" + (f", {where}" if where else ""), f"   Email: {mail}",
+        address = f"{p['email']} (printed on {p['email_from']['url']})" if p["email"] else "no address on the papers read"
+        out += [f"{i}. {p['name']}" + (f", {where}" if where else ""), f"   Email: {address}",
                 *(f"   - {x['role']}, {x['date'][:7]}: [{x['title']}]({x['url']})" for x in p["papers"])]
     return "\n".join(out) + "\n"
 
@@ -158,7 +205,7 @@ def people_report(topic: str, people: list[dict]) -> str:
 def start(work, *args) -> bool:
     if not busy.acquire(blocking=False):
         return False
-    run.update(active=True, step="Starting", error="")
+    run.update(active=True, step="Starting", error="", stop=False, what=work.__name__)
 
     def go():
         try:
@@ -175,16 +222,198 @@ def start(work, *args) -> bool:
     return True
 
 
+# ---------------- what the page can ask for ----------------
+
+def send_email(body: dict) -> None:
+    """Send it, or note that you sent it yourself. `after` is how many were sent before, so a double click cannot send twice."""
+    with sending:
+        r, me = pipeline.find(pipeline.rows(), body["id"]), you()
+        text = pipeline.clean({"draft": {"subject": body.get("subject"), "body": body.get("body")}})["draft"]
+        if body["after"] != len(r["sent"]):
+            raise ValueError("This was already sent.")
+        if left := pipeline.gaps(f"{text['subject']}\n{text['body']}"):
+            raise ValueError(f"First replace {left[0]} with your own words.")
+        if not text["body"]:
+            raise ValueError("The email is empty.")
+        message_id = ""
+        if body["how"] == "gmail":
+            k, to = load("keys.json", {}), r["contact"].get("email")
+            if not k.get("gmail") or not to or not text["subject"]:
+                raise ValueError("Connect Gmail first." if not k.get("gmail") else "Add an address first." if not to else "Add a subject.")
+            attach = store.DATA / "resume.pdf" if body.get("attach") and me["resume"] else None
+            message_id = mail.send(mail.build((me["name"], k["gmail"]), to, text["subject"], text["body"], [s["id"] for s in r["sent"] if s["id"]], attach,
+                                              attach and me["resume"]["name"]), k["gmail"], k["gmail_password"])
+        elif body["how"] not in ("browser", "linkedin"):
+            raise ValueError("Send how?")
+        pipeline.record_sent(r["id"], text["subject"], text["body"], body["how"], message_id)
+
+
+def check_answers() -> int:
+    """Look in Gmail for answers since the last look. Returns how many people answered."""
+    k, have = load("keys.json", {}), pipeline.rows()
+    if not k.get("gmail"):
+        raise RuntimeError("Connect Gmail first.")
+    ids = {s["id"] for r in have for s in r["sent"] if s["id"]}
+    people = {r["contact"]["email"].lower() for r in have if r["contact"].get("email") and r["stage"] != "Not interested"}
+    last = load("inbox.json", {}).get("at")
+    since = date.fromisoformat(last[:10]) - timedelta(days=1) if last else date.today() - timedelta(days=30)
+    try:
+        count = pipeline.take_answers(mail.answers(k["gmail"], k["gmail_password"], since, ids, people)) if ids or people else 0
+    except RuntimeError as e:
+        inbox["error"] = str(e)
+        raise
+    inbox.update(at=now(), error="")
+    save("inbox.json", {"at": now()})
+    return count
+
+
+def look_after() -> None:
+    """While the page runs: read the inbox every 15 minutes, and search once a day if you turned that on."""
+    while True:
+        with contextlib.suppress(RuntimeError):  # the page shows what went wrong
+            if load("keys.json", {}).get("gmail"):
+                check_answers()
+        with contextlib.suppress(RuntimeError):
+            if you()["daily"] and form()["roles"] and load("last.json", {}).get("at", "")[:10] < date.today().isoformat():
+                start(do_search, form())
+        time.sleep(15 * 60)
+
+
+def save_you(changes: dict) -> None:
+    out = {}
+    for k, v in changes.items():
+        kind = type(outreach.YOU.get(k))
+        if k not in outreach.YOU or k == "resume" or not isinstance(v, kind):
+            raise ValueError(f"Unknown field: {k}")
+        out[k] = v.strip()[:3000] if kind is str else [str(x).strip()[:1000] for x in v if str(x).strip()] if kind is list else max(1, min(50, v)) if k == "goal" else v
+    with store.changing("profile.json", {}) as me:
+        me |= out
+
+
+def save_resume(body: dict) -> None:
+    file = store.DATA / "resume.pdf"
+    if body.get("remove"):
+        file.unlink(missing_ok=True)
+        resume = None
+    else:
+        data = base64.b64decode(body["data"], validate=True)
+        if not data.startswith(b"%PDF"):
+            raise ValueError("Choose a PDF file.")
+        store.DATA.mkdir(mode=0o700, exist_ok=True)
+        file.write_bytes(data)
+        file.chmod(0o600)
+        resume = {"name": Path(str(body.get("name") or "Resume.pdf")).name[:100], "at": now()}
+    with store.changing("profile.json", {}) as me:
+        me["resume"] = resume
+
+
+def connect(body: dict) -> dict:
+    k = load("keys.json", {}) | {n: str(body[n]).strip() for n in KEYS if body.get(n)}
+    for n in body.get("forget") or []:
+        k.pop(n, None)
+    name = Tracker(k["notion_token"], k.get("notion_database", "")).name if k.get("notion_token") and not body.get("forget") else ""
+    save("keys.json", k)
+    return {"tracker": name}
+
+
+def connect_gmail(body: dict) -> None:
+    k = {n: v for n, v in load("keys.json", {}).items() if not n.startswith("gmail")}
+    if not body.get("forget"):
+        address, password = str(body.get("address") or "").strip(), "".join(str(body.get("password") or "").split())
+        if finder.addresses(address) != [address] or not password:
+            raise ValueError("Fill in your Gmail address and the app password.")
+        mail.check(address, password)
+        k |= {"gmail": address, "gmail_password": password}
+    save("keys.json", k)
+    inbox.update(at="", error="")
+
+
+def learn(id: str, find_out) -> None:
+    """Let the AI or a website add something to one entry."""
+    pipeline.update([id], find_out(pipeline.find(pipeline.rows(), id), you()))
+
+
+def list_version() -> str:
+    """Changes whenever the list would look different."""
+    files = [store.DATA / n for n in (pipeline.FILE, "profile.json", "form.json")]
+    return "-".join(str(f.stat().st_mtime_ns) if f.exists() else "0" for f in files) + f"-{date.today()}"
+
+
+def the_list(asked: dict) -> dict:
+    version = list_version()
+    if asked.get("since") == version:
+        return {"same": True}
+    seen = pipeline.view(form(), you())
+    return seen | {"version": version, "rows": [pipeline.light(r) for r in seen["rows"]]}
+
+
+def entry(asked: dict) -> dict:
+    r, me = pipeline.details(asked.get("id", ""), form()), you()
+    return r | {"written": bool(r["draft"]), "draft": r["draft"] or outreach.draft(r, me)}
+
+
+def logo(site: str) -> str:
+    """The address of a company's icon on its own website, looked up once."""
+    known = load("logos.json", {})
+    if site not in known and any(r["site"] == site for r in pipeline.rows()):
+        try:
+            found = outreach.logo(site)
+        except requests.RequestException:  # perhaps this computer is offline: ask again another day
+            return ""
+        with store.changing("logos.json", {}) as known:
+            known[site] = found
+    return known.get(site, "")
+
+
+def setup(asked: dict) -> dict:
+    k, me = load("keys.json", {}), you()
+    return {"form": DEFAULT_FORM | load("form.json", {}), "sources": finder.SOURCES, "connected": {n: bool(k.get(n)) for n in KEYS},
+            "country_sites": finder.country_sites(), "countries": sorted(([c["name"], iso] for iso, c in finder.COUNTRIES.items())),
+            "currencies": finder.CURRENCIES, "you": me, "gmail": k.get("gmail", ""), "ais": outreach.ais(), "writer": outreach.ais().get(outreach.chosen_ai(me), ""),
+            "searcher": outreach.ais().get(outreach.chosen_ai(me, web=True), ""), "stages": pipeline.STAGES}
+
+
+GET = {"/api/setup": setup, "/api/pipeline": the_list, "/api/entry": entry,
+       "/api/run": lambda asked: run | {"inbox": inbox, "last": {k: v for k, v in load("last.json", {}).items() if k in ("at", "found", "new")}},
+       "/api/sources": lambda asked: load("last.json", {}).get("sources", {}),
+       "/api/people": lambda asked: load("people.json", {"topic": "", "at": "", "people": []}),
+       "/api/prompt": lambda asked: {"prompt": outreach.prompt(pipeline.find(pipeline.rows(), asked.get("id", "")), you())}}
+
+POST = {"/api/update": lambda b: pipeline.update(b["ids"], b["changes"]), "/api/add": lambda b: {"id": pipeline.add(b)["id"]}, "/api/send": send_email,
+        "/api/contact": lambda b: learn(b["id"], outreach.find_contact), "/api/write": lambda b: learn(b["id"], lambda r, me: {"draft": outreach.write(r, me)}),
+        "/api/you": save_you, "/api/read": lambda b: save_you(outreach.read_resume(b["text"], you())), "/api/resume": save_resume, "/api/connect": connect, "/api/gmail": connect_gmail,
+        "/api/answers": lambda b: {"answered": check_answers()}, "/api/stop": lambda b: run.update(stop=True)}
+
+
+def begin(path: str, body: dict) -> bool | None:
+    """Start work that goes on in the background. None: no such work."""
+    if path == "/api/search":
+        q = finder.clean(body)
+        if ok := start(do_search, q):
+            save("form.json", q)
+        return ok
+    if path == "/api/people":
+        topic, years = str(body.get("topic") or "").strip()[:500], int(body.get("years") or 2)
+        if not topic or not 1 <= years <= 20:
+            raise ValueError("Say what you are researching.")
+        return start(do_people, topic, years)
+    if path == "/api/save":
+        return start(do_save, body["ids"])
+    return start({"/api/bring": do_bring_in, "/api/prepare": do_prepare}[path]) if path in ("/api/bring", "/api/prepare") else None
+
+
 class Page(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def send(self, body, code=200, kind="application/json"):
+    def send(self, body, code=200, kind="application/json; charset=utf-8", **headers):
         data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
         self.send_response(code)
-        self.send_header("Content-Type", f"{kind}; charset=utf-8")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        for name, value in ({"Content-Type": kind, "Content-Length": str(len(data)), "Cache-Control": "no-store"} | headers).items():
+            self.send_header(name, value)
+        # Nothing from outside may run here, and no website may put this page in a frame and trick you into pressing Send.
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' https: data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
 
@@ -200,51 +429,59 @@ class Page(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local():
             return
-        if self.path == "/":
-            self.send((Path(__file__).parent / "index.html").read_bytes(), kind="text/html")
-        elif self.path == "/api/setup":
-            k = load("keys.json", {})
-            self.send({"form": DEFAULT_FORM | load("form.json", {}), "sources": finder.SOURCES, "connected": {n: bool(k.get(n)) for n in KEYS},
-                       "country_sites": finder.country_sites(),
-                       "countries": sorted(([c["name"], iso] for iso, c in finder.COUNTRIES.items())),
-                       "currencies": finder.CURRENCIES})
-        elif self.path == "/api/run":
-            self.send(run)
-        elif self.path == "/api/results":
-            self.send(load("last.json", {"at": "", "sources": {}, "results": []}))
-        elif self.path == "/api/people":
-            self.send(load("people.json", {"topic": "", "at": "", "people": []}))
-        else:
-            self.send({"error": "Not found"}, 404)
+        url = urlsplit(self.path)
+        if file := FILES.get("/index.html" if url.path == "/" else url.path):
+            return self.send(file.read_bytes(), kind=KINDS[file.suffix])
+        asked = {k: v[0] for k, v in parse_qs(url.query).items()}
+        try:
+            if url.path == "/logo":
+                icon = logo(asked.get("site", ""))
+                return self.send(b"", 302 if icon else 404, Location=quote(icon, safe=":/?&=%#+,;@!$()*~"), **{"Cache-Control": "max-age=86400"})
+            self.send(GET[url.path](asked) if url.path in GET else {"error": "Not found"}, 200 if url.path in GET else 404)
+        except (ValueError, RuntimeError) as e:
+            self.send({"error": str(e)}, 400)
 
     def do_POST(self):
         if not self.local():
             return
         if not (self.headers.get("Content-Type") or "").startswith("application/json"):
             return self.send({"error": "JSON only"}, 415)
+        size, most = int(self.headers.get("Content-Length") or 0), 15_000_000 if self.path == "/api/resume" else 200_000
+        if size > most:
+            self.close_connection = True
+            return self.send({"error": "That is too large."}, 413)
         try:
-            body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), 100_000)))
-            if self.path == "/api/search":
-                q = finder.clean(body)
-                if ok := start(do_search, q):
-                    store("form.json", q)
-            elif self.path == "/api/people":
-                topic, years = str(body.get("topic") or "").strip()[:500], int(body.get("years") or 2)
-                if not topic or not 1 <= years <= 20:
-                    raise ValueError("Say what you are researching.")
-                ok = start(do_people, topic, years)
-            elif self.path == "/api/save":
-                ok = start(do_save, int(body.get("limit") or 100))
-            elif self.path == "/api/connect":
-                k = load("keys.json", {}) | {n: str(body[n]).strip() for n in KEYS if body.get(n)}
-                name = Tracker(k["notion_token"], k.get("notion_database", "")).name if k.get("notion_token") else ""
-                store("keys.json", k)
-                return self.send({"ok": True, "tracker": name})
-            else:
+            body = json.loads(self.rfile.read(size))
+            if self.path in POST:
+                return self.send({"ok": True} | (POST[self.path](body) or {}))
+            ok = begin(self.path, body)
+            if ok is None:
                 return self.send({"error": "Not found"}, 404)
-            self.send({"ok": True} if ok else {"error": "A search is already running."}, 200 if ok else 409)
-        except (ValueError, TypeError, AttributeError, NotionError) as e:
+            self.send({"ok": True} if ok else {"error": "Something is already running. Wait until it is done."}, 200 if ok else 409)
+        except KeyError as e:
+            self.send({"error": f"Missing: {e}"}, 400)
+        except (ValueError, TypeError, AttributeError, RuntimeError, OSError, NotionError) as e:
             self.send({"error": str(e)}, 400)
+
+
+# ---------------- the command line ----------------
+
+def pipeline_report(seen: dict) -> str:
+    """The pipeline as Markdown: what needs you, then everything that is under way."""
+    day = date.today()
+    out = [f"# Your pipeline, {day.day} {day:%B %Y}", "", f"{seen['today']['sent']} of {seen['today']['goal']} sent today."]
+    titles = {"needs": "Needs you", "talking": "Talking", "waiting": "Waiting for an answer", "apply": "To apply", "new": "New"}
+    for group, title in titles.items():
+        rows = sorted((r for r in seen["rows"] if r["group"] == group), key=pipeline.best_first)
+        if rows:
+            out += ["", f"## {title} ({len(rows)})", ""]
+        for r in rows[:30]:
+            who = " ".join(filter(None, (r["contact"].get("name"), r["contact"].get("email") and f"<{r['contact']['email']}>")))
+            facts = [r["stage"], who, r["fit"] and f"fit {r['fit']}", r["next"]["text"]]
+            out.append(f"- {r['id']}: {', '.join(filter(None, (r['company'], r['role'])))}. {'. '.join(filter(None, facts))}.")
+        if len(rows) > 30:
+            out.append(f"- and {len(rows) - 30} more: add --json to see all")
+    return "\n".join(out) + "\n"
 
 
 def command_line() -> argparse.Namespace:
@@ -275,6 +512,14 @@ def command_line() -> argparse.Namespace:
     r.add_argument("topic", help='a few words or a sentence, like "LLM inference"')
     r.add_argument("--years", type=int, default=2, help="papers from the last so many years (2)")
     r.add_argument("--people", type=int, default=20, help="how many people (20)")
+    s = commands.add_parser("pipeline", help="print the applications you follow and what needs you today")
+    s.add_argument("--json", action="store_true", help="everything about every entry, as JSON")
+    fields = ", ".join([*pipeline.LONGEST, "contact {name, role, email, from, profile}", "draft {subject, body}", "remind {on, what}"])
+    a = commands.add_parser("add", help="add one company or job to the pipeline")
+    a.add_argument("entry", type=json.loads, help=f'JSON like \'{{"company": "Acme", "role": "AI engineer"}}\'. Fields: {fields}')
+    u = commands.add_parser("update", help="change one entry of the pipeline")
+    u.add_argument("id", help="the id that the pipeline command prints")
+    u.add_argument("changes", type=json.loads, help=f'JSON like \'{{"stage": "Applied"}}\'. Stages: {", ".join(pipeline.STAGES)}. Fields: stage, {fields}')
     return p.parse_args()
 
 
@@ -283,6 +528,14 @@ def run_command(a: argparse.Namespace) -> str:
         if not a.topic.strip():
             raise ValueError("Say what you are researching.")
         return people_report(a.topic, do_people(a.topic, a.years, a.people))
+    if a.command == "pipeline":
+        seen = pipeline.view(form(), you())
+        return json.dumps(seen["rows"], ensure_ascii=False, indent=1) if a.json else pipeline_report(seen)
+    if a.command == "add":
+        return f"Added, id {pipeline.add(a.entry)['id']}.\n"
+    if a.command == "update":
+        pipeline.update([a.id], a.changes)
+        return "Saved.\n"
     given = {k: v for k, v in vars(a).items() if k != "command"}
     q = finder.clean(DEFAULT_FORM | load("form.json", {}) | given | {"days": look_back()})
     new, note = [], ""
@@ -297,14 +550,15 @@ def run_command(a: argparse.Namespace) -> str:
             raise
         note = f"\nNot saved to Notion: {e}\n"  # the list itself must still reach the person
     text = report(new, run["sources"]) + note
-    (DATA / "new-jobs.md").write_text(text, encoding="utf-8")
+    (store.DATA / "new-jobs.md").write_text(text, encoding="utf-8")
     return text
 
 
 if __name__ == "__main__":
     args = command_line()
     if args.command:
-        print("Working. This can take several minutes.", file=sys.stderr, flush=True)
+        if args.command in ("daily", "researchers"):
+            print("Working. This can take several minutes.", file=sys.stderr, flush=True)
         try:
             with contextlib.redirect_stdout(sys.stderr):  # the readers' own messages are not part of the answer
                 answer = run_command(args)
@@ -313,7 +567,11 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
         print(answer)
         sys.exit()
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Page)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Page)
+    except OSError:
+        sys.exit(f"Port {PORT} is in use. If Job Finder is already running, open http://127.0.0.1:{PORT}")
+    threading.Thread(target=look_after, daemon=True).start()
     print(f"Job Finder is running at http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
     if not os.environ.get("NO_BROWSER"):
         webbrowser.open(f"http://127.0.0.1:{PORT}")

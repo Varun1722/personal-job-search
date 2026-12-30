@@ -1,6 +1,6 @@
 # Job Finder
 
-Searches many job sites at once and shows only the jobs that fit your roles, countries, experience and lowest pay. It also finds the people who research a topic, with their email addresses, and helps you write to them.
+Searches many job sites at once and shows only the jobs that fit your roles, countries, experience and lowest pay. Then it keeps track of every application: who to write to, what you sent, who answered and what to do next. It also finds the people who research a topic, and helps you write to them.
 
 It is free and needs no account. Use it inside the AI app you already have, or as a page on your own computer.
 
@@ -38,23 +38,41 @@ cd personal-job-search
 
 On Windows, use `pip install uv` and then `uv run app.py` in place of the last line.
 
-A page opens in your browser. Fill in the form and press Search. A search takes a few minutes, because it reads each site slowly on purpose. You can save the results to your own Notion.
+A page opens in your browser. It has four parts:
 
-The page also writes the 8 a.m. prompt for you from your search: open "Get only the new jobs every morning, on your phone".
+- **Pipeline** is the main one. Every job, company and researcher is in one list, with its stage, the contact, how well it fits and the next step. What needs you today is on top. Open an entry to write, send, follow up or note what happened.
+- **Find** searches the job sites, or finds researchers. What it finds goes into your pipeline. A job search takes a few minutes, because it reads each site slowly on purpose. This page also writes the 8 a.m. prompt above for you, from your own search.
+- **You** holds the facts that every email is built on. Start here.
+- **Settings** connects Gmail and Notion, and sets how many new emails you want to send in a day. All of it is optional.
+
+Do you already have a list of applications in Notion? Connect it in Settings and press "Bring it in".
+
+### Writing to companies
+
+- If Claude Code or Codex is installed on your computer and you are signed in, it finds out who to write to and writes the email. That uses the plan you already have. Antigravity can write too, but not search. With none of them you get a plain draft from your own facts, and a prompt to paste into the AI app you use.
+- An email address is used only when it is printed on a web page. The entry links to that page. The app never guesses an address.
+- **Nothing is sent until you press Send.** Without Gmail connected, your email opens in Gmail and you send it there.
+- With Gmail connected, you send from the page, and answers show up in your pipeline by themselves. This needs a personal Gmail account with 2-Step Verification.
+- A follow-up is ready for you after 4 days, and a last one 8 days later. They stop when someone answers.
 
 ## Good to know
 
 - LinkedIn is read as a guest, with the Chrome or Edge on your own computer. A cloud computer usually has neither, so it skips LinkedIn. To get those jobs on your phone too, turn on daily job alert emails in LinkedIn, connect your mailbox to your AI app, and add to the prompt: "Also add the jobs from today's LinkedIn job alert emails."
 - Some sites refuse cloud computers. The list ends with the names of the sites that could not be read.
-- An email address is shown only when the person printed it on their own paper and it clearly belongs to them. For everyone else you get a link to look for their page.
-- It never signs in, applies or sends an email. You do that.
+- The address of a researcher is shown only when they printed it on their own paper and it clearly belongs to them. For everyone else you get a link to look for their page.
+- It never signs in to a job site or applies for you.
 
 ## What stays private
 
-Your keys, settings, results and contacts are saved in the `data` folder on the computer that runs it. Git ignores that folder, so it cannot end up on GitHub by accident. The job sites see only your job titles and places, and [OpenAlex](https://openalex.org) sees only your research topic.
+Your pipeline, facts, resume, keys and results are saved in the `data` folder on the computer that runs it. Git ignores that folder, so it cannot end up on GitHub by accident. `data/backup` keeps a copy of your pipeline for each day of the week.
 
-Do not put keys on an AI app's cloud computer. Everything above works without them.
+- The job sites see only your job titles and places, and [OpenAlex](https://openalex.org) sees only your research topic.
+- The AI on your computer gets your facts and the job ad when it writes. When it searches the web, it gets no facts about you. In both cases it cannot open your files.
+- Gmail is connected with an [app password](https://support.google.com/accounts/answer/185833), not your real one. It is saved in `data` as plain text. You can delete it in your Google account at any time.
+- The small company logos come from each company's own website.
+
+Do not put keys on an AI app's cloud computer. Searching works without them.
 
 ## Thanks to
 
-[jobber](https://github.com/fourthgenius/jobber) and [career-ops](https://github.com/career-ops-hq/career-ops), which read most of the job sites ([details](vendor/README.md)), [JobSpy](https://github.com/speedyapply/JobSpy), [Hiring Without Whiteboards](https://github.com/poteto/hiring-without-whiteboards), OpenAlex, arXiv and Europe PMC.
+[jobber](https://github.com/fourthgenius/jobber) and [career-ops](https://github.com/career-ops-hq/career-ops), which read most of the job sites ([details](vendor/README.md)), [JobSpy](https://github.com/speedyapply/JobSpy), [Hiring Without Whiteboards](https://github.com/poteto/hiring-without-whiteboards), OpenAlex, arXiv and Europe PMC. The fonts are [Geist](https://github.com/vercel/geist-font) and [Libertinus Serif](https://github.com/alerque/libertinus) ([license](web/fonts/LICENSE.txt)).
