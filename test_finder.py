@@ -747,16 +747,24 @@ class Writing(Data):
         with mock.patch.object(requests, "get", side_effect=requests.ConnectionError):
             self.assertEqual(outreach.mailbox("ann@acme.test"), "")
 
-    def contact(self, people, exists, contact=None, **more):
-        """Who `find_contact` picks at acme.test, when the search prints these addresses and these mailboxes exist."""
+    def contact(self, people, exists, contact=None, efv=None, **more):
+        """Who `find_contact` picks at acme.test, when the search prints these addresses and these mailboxes exist.
+        `efv`: what a pretend Email Finder Verifier finds for a last name, and the addresses that it confirms."""
         said = {"website": "https://acme.test", "people": [{"name": n, "role": role, "email": e, "email_page": "https://x.test/"} for n, role, e in people]} | more
         printed = " ".join(p["email"] for p in said["people"] if "made.up" not in p["email"]) + " " + said.get("inbox", "") + " jane@mail.test"
         self.patch(outreach, "chosen_ai", lambda you, web=False: "claude")
         self.patch(outreach, "ask", lambda *a, **kw: said | {"seen": [("acme", printed.lower())]})
         self.asked = []
         self.patch(outreach, "mailbox", lambda email: self.asked.append(email) or exists.get(email, exists.get("*", "no")))
+        self.looked_up = []
+
+        def answer(key, what, **about):
+            self.looked_up.append(about.get("email") or about["last_name"])
+            finds, confirms = efv  # without a key nothing may be asked
+            return {"email": finds.get(about["last_name"])} if what == "find" else {"verified": about["email"] in confirms}
+        self.patch(outreach, "efv", answer)
         self.web({})
-        got = pipeline.clean(outreach.find_contact(pipeline.new(company="Acme", contact=contact or {}), ME))
+        got = pipeline.clean(outreach.find_contact(pipeline.new(company="Acme", contact=contact or {}), ME, "key" if efv else ""))
         return got["contact"], got["people"]
 
     HR, BOSS = ("Rita Hall", "HR Business Partner"), ("Ann Roe", "Founder")
@@ -787,7 +795,7 @@ class Writing(Data):
 
     def test_a_company_that_prints_no_address_at_all(self):
         got, _ = self.contact([(*self.BOSS, "")], {"ann@acme.test": "yes"}, inbox="careers@acme.test")
-        self.assertEqual((got["email"], got["note"], got["checked"], self.asked), ("ann@acme.test", "Not printed anywhere. The mailbox exists.", True, ["ann@acme.test"]))
+        self.assertEqual((got["email"], got["note"], got["checked"], self.asked), ("ann@acme.test", "Not printed anywhere. The mailbox exists. " + self.WHOSE, True, ["ann@acme.test"]))
         self.contact([(*self.BOSS, "")], {"aroe@acme.test": "yes"})
         self.assertEqual(self.asked, ["ann@acme.test", "ann.roe@acme.test", "aroe@acme.test"])
         ann = {"name": "Ann Roe", "role": "Founder"}
@@ -796,6 +804,59 @@ class Writing(Data):
             self.assertEqual((self.contact([(*self.BOSS, "")], {"*": answer}), self.asked), ((ann, [guess]), ["ann@acme.test"]))
             got, others = self.contact([(*self.BOSS, "")], {"*": answer}, inbox="info@acme.test")
             self.assertEqual((got["name"], got["email"], others), ("Ann Roe", "info@acme.test", [ann, guess]))
+
+    WHOSE = "It shows no last name, so it could be someone else there with the same first name."
+
+    def test_a_key_finds_people_who_print_no_address(self):
+        found = "Not printed anywhere. Email Finder Verifier found it. The mailbox exists."
+        people, finds = [(*self.HR, ""), (*self.BOSS, "")], {"hall": "Rita.Hall@acme.test", "roe": "ann@acme.test"}
+        got, others = self.contact(people, {}, efv=(finds, ("rita.hall@acme.test", "ann@acme.test")), inbox="careers@acme.test")
+        self.assertEqual((got["name"], got["email"], got["note"], got["checked"]), ("Rita Hall", "rita.hall@acme.test", found, True))
+        self.assertEqual([(p.get("name"), p["email"], p.get("note")) for p in others], [("Ann Roe", "ann@acme.test", f"{found} {self.WHOSE}"), (None, "careers@acme.test", None)])
+        self.assertEqual(self.asked, [])  # none of the free checks are spent
+        got, others = self.contact(people, {}, efv=(finds, ("ann@acme.test",)), form="first.last@acme.test", inbox="careers@acme.test")  # others there show their last name
+        self.assertEqual((got["email"], [p.get("email") for p in others]), ("careers@acme.test", ["ann@acme.test", None]))
+        self.assertEqual(self.looked_up, ["rita.hall@acme.test", "hall", "ann.roe@acme.test", "roe", "ann@acme.test"])  # the usual form first, and nothing twice
+
+    def test_a_key_that_confirms_nothing_proves_nothing(self):
+        got, others = self.contact([(*self.HR, "")], {"*": "any"}, efv=({"hall": "rita@acme.test"}, ()), inbox="info@acme.test")
+        rita = {"name": "Rita Hall", "role": "HR Business Partner"}
+        self.assertEqual((got["email"], others), ("info@acme.test", [rita, rita | {"email": "rita@acme.test", "note": "Not printed anywhere. Email Finder Verifier found it.", "checked": False}]))
+        self.assertEqual(self.contact([(*self.HR, "")], {"rita@acme.test": "yes"}, efv=({"hall": "rita@acme.test"}, ()))[0]["email"], "rita@acme.test")  # the free check can still say yes
+        got, others = self.contact([(*self.HR, "")], {"*": "any"}, efv=({}, ()), inbox="info@acme.test")  # it knows nobody: then a guess would only be wrong
+        self.assertEqual((got["email"], others, self.looked_up), ("info@acme.test", [rita], ["hall"]))
+        got, others = self.contact([(*self.HR, "")], {"*": "any"}, efv=({}, ()), form="first@acme.test", inbox="info@acme.test")  # a form that others there have may still be right
+        self.assertEqual((got["email"], [(p.get("email"), p.get("checked")) for p in others]), ("info@acme.test", [(None, None), ("rita@acme.test", False)]))
+
+    def test_a_printed_address_needs_no_look_up(self):
+        self.contact([(*self.BOSS, "ann@acme.test")], {}, efv=({}, ("ann@acme.test",)))
+        self.assertEqual(self.looked_up, ["ann@acme.test"])
+        got, _ = self.contact([(*self.BOSS, "ann@old.test")], {}, efv=({"roe": "ann.roe@acme.test"}, ("ann@old.test", "ann.roe@acme.test")))  # printed at a company she has left
+        self.assertEqual((got["email"], self.looked_up), ("ann.roe@acme.test", ["ann@old.test", "roe", "ann.roe@acme.test"]))
+        got, _ = self.contact([(*self.BOSS, "made.up@acme.test")], {"*": "any"}, efv=({"roe": "aroe@acme.test"}, ("aroe@acme.test",)))
+        self.assertEqual(got["email"], "aroe@acme.test")
+
+    def test_a_slow_mail_server_does_not_hold_up_the_search(self):
+        clock = iter(range(0, 10_000, 40))
+        with mock.patch.object(outreach.time, "monotonic", lambda: next(clock)):
+            self.contact([(f"P{c} Roe{c}", "Engineer", "") for c in "abcde"], {}, efv=({}, ()))
+        self.assertEqual(self.looked_up, ["roea", "roeb"])
+
+    def test_what_email_finder_verifier_answers(self):
+        busy, good, refused = mock.Mock(status_code=429), mock.Mock(status_code=200, ok=True, json=lambda: {"verified": True}), mock.Mock(status_code=402, ok=False)
+        self.patch(outreach.time, "sleep", lambda seconds: None)
+        for answers, want, times in (([busy, good], {"verified": True}, 2), ([busy] * 9, {}, 3), ([refused], {}, 1), ([requests.ConnectionError()], {}, 1)):
+            with mock.patch.object(requests, "get", side_effect=answers) as get:
+                self.assertEqual((outreach.efv("secret", "verify", email="ann@acme.test"), get.call_count), (want, times))
+            self.assertEqual((get.call_args.kwargs["params"], "secret" in get.call_args.args[0]), ({"email": "ann@acme.test"}, False))
+
+    def test_only_a_key_that_works_is_saved(self):
+        self.patch(outreach, "efv", lambda key, what: {"credits_left": 5} if key == "right" else {})
+        with self.assertRaisesRegex(ValueError, "did not accept this key"):
+            app.connect({"emailfinder_key": "wrong"})
+        self.assertEqual(store.load("keys.json", {}), {})
+        app.connect({"emailfinder_key": " right "})
+        self.assertEqual(store.load("keys.json", {}), {"emailfinder_key": "right"})
 
     def test_an_address_that_moved_with_the_company(self):
         got, _ = self.contact([(*self.BOSS, "annroe@old.test")], {"annroe@acme.test": "yes"})
@@ -899,7 +960,10 @@ class Writing(Data):
         ids = [self.row(company=c, role=role, contact=contact) for c, role, contact in (
             ("Has address", "AI engineer", {"email": "a@a.test", "checked": True}), ("Nobody there", "AI engineer", {}), ("Found", "AI engineer", {}), ("Later", "Cook", {}))]
 
-        def find(r, me):
+        store.save("keys.json", {"emailfinder_key": "k"})
+
+        def find(r, me, key):
+            self.assertEqual(key, "k")
             if r["company"] == "Nobody there":
                 raise RuntimeError("Nobody found")
             return {"contact": {"email": "b@b.test"}, "searched": True}

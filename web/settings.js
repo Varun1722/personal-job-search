@@ -38,11 +38,11 @@ function notion() {
     c.notion_token && h('button', { type: 'button', class: 'line', onclick: attempt(async () => { await api('connect', { forget: ['notion_token'] }); await loadSetup(); }) }, h('span', { class: 'name' }, 'Disconnect'), h('span', { class: 'value soft' }, 'Forget the token')));
 }
 
-const SITES = [['Google Jobs', ['serpapi_key'], 'SerpApi key', 'https://serpapi.com/users/sign_up', '250 free searches a month'], ['Exa', ['exa_key'], 'Exa key', 'https://dashboard.exa.ai/api-keys', '$10 of free credit a month, about 200 searches of one role in one country'],
+const SITES = [['People’s own addresses', ['emailfinder_key'], 'Email Finder Verifier key', 'https://my.emailfinderverifier.com/sign-up', 'Free. Finds and confirms the address of up to 10,000 people'], ['Google Jobs', ['serpapi_key'], 'SerpApi key', 'https://serpapi.com/users/sign_up', '250 free searches a month'], ['Exa', ['exa_key'], 'Exa key', 'https://dashboard.exa.ai/api-keys', '$10 of free credit a month, about 200 searches of one role in one country'],
   ['Adzuna', ['adzuna_id', 'adzuna_key'], 'App id', 'https://developer.adzuna.com/signup', 'Free'], ['OpenAlex, for researchers', ['openalex_key'], 'OpenAlex key', 'https://openalex.org/settings/api', 'Free. About 100 searches a day work without it']];
 function keys() {
   const c = S.setup.connected;
-  return h('section', { class: 'card rows' }, h('header', null, icon('key'), h('h2', null, 'More places to search')), h('p', null, 'Optional. These need a key of your own.'),
+  return h('section', { class: 'card rows' }, h('header', null, icon('key'), h('h2', null, 'Find more')), h('p', null, 'Optional. These need a key of your own.'),
     SITES.map(([name, fields, label, url, what]) => line(name, c[fields[0]] ? 'Connected' : what, () => dialog({ title: name, hint: what + '.', button: 'Connect', fields: [
       fields.map((f, i) => field(i ? 'App key' : label, f, { type: f === 'adzuna_id' ? 'text' : 'password', autocomplete: 'off', placeholder: c[f] ? 'Saved. Leave empty to keep it.' : '' })), h('p', { class: 'small soft' }, 'Get it at ', outside(url, new URL(url).hostname, icon('out', 11)))],
     async save(given) { await api('connect', given); await loadSetup(); toast('Saved'); } }), !c[fields[0]])));

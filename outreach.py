@@ -1,12 +1,13 @@
 """Who to write to at a company, and what to write.
 
-An address comes from a web page that prints it. Only when no page prints the one of the right person it is
-built like the company's other addresses, and then the entry says so and whether that mailbox exists. The AI is
-a command that is already installed on this computer. When it writes, it gets your facts and no tools. When it
-searches the web, it gets no facts about you.
+An address comes from a web page that prints it. When no page prints the one of the right person, a service that
+you have a key for looks it up. Without one it is built like the company's other addresses, and then the entry says
+so and whether that mailbox exists. The AI is a command that is already installed on this computer. When it writes,
+it gets your facts and no tools. When it searches the web, it gets no facts about you.
 """
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import re
@@ -161,9 +162,29 @@ def mailbox(email: str) -> str:
     return sure.get(a.get("email_sub_state"), "yes" if a.get("email_state") == "ok" else "")
 
 
+def efv(key: str, what: str, **about) -> dict:
+    """Ask Email Finder Verifier. Unlike `mailbox` it can tell real names from others where a server takes every name. {} when it has no answer.
+    shortcut: a key that stops working goes unnoticed, say so in Settings when its free beta ends."""
+    for wait in (1, 2, 4):  # it takes one question a second
+        try:
+            a = requests.get(f"https://api.emailfinderverifier.com/api/v1/{what}", params=about, headers={"X-API-Key": key}, timeout=90)
+            if a.status_code != 429:
+                return a.json() if a.ok else {}
+        except (requests.RequestException, ValueError):
+            return {}
+        time.sleep(wait)
+    return {}
+
+
+def _parts(name: str) -> list[str]:
+    """"Dr. Zoë O'Quinn" -> ["zoe", "oquinn"]."""
+    plain = unicodedata.normalize("NFKD", re.sub(r"['’]", "", name)).encode("ascii", "ignore").decode().lower()
+    return [w for w in re.split(r"[^a-z]+", plain) if w and w not in ("dr", "prof", "mr", "ms", "mrs")]
+
+
 def built(form: str, name: str, site: str) -> str:
     """"first.last", "Zoë Quinn", "acme.com" -> "zoe.quinn@acme.com". Empty when the form does not say how."""
-    words = [w for w in re.split(r"[^a-z]+", unicodedata.normalize("NFKD", re.sub(r"['’]", "", name)).encode("ascii", "ignore").decode().lower()) if w and w not in ("dr", "prof", "mr", "ms", "mrs")]
+    words = _parts(name)
     form = re.sub(r"[^a-z._-]|name", "", form.lower())
     if not words or len(words) < 2 and form != "first" or not re.fullmatch(r"(first|last|f|l)([._-]?(first|last|f|l))?", form):
         return ""
@@ -228,39 +249,54 @@ def _one_company(a: str, b: str) -> bool:
     return long.startswith(short) or a.endswith("." + b) or b.endswith("." + a)
 
 
-def _reach(who: dict, email: str, page: str, form: str, site: str, seen, exists) -> tuple[int, dict]:
-    """How to reach this person, and how sure that is."""
+def _reach(who: dict, email: str, page: str, form: str, site: str, seen, exists, look_up) -> tuple[int, dict]:
+    """How to reach this person, and how sure that is. `look_up` is None without a key for it."""
     form, _, at = form.lower().partition("@")
     at = at if at and any("@" + at in got for _, got in seen) else site  # their mail may have another domain than their website
     name, _, old = email.partition("@")
-    state = exists(email) if email else "no"
+    state, best = exists(email) if email else "no", None
     if state != "no":
         away = "" if not at or _one_company(old, at) else f"This address is at {old}, not at {at}."  # perhaps they left
         if published(email, page, seen):
-            return LIKELY if away else SURE, who | {"email": email, "from": page, "note": away}
-        if state == "yes":
-            return LIKELY if away else SURE, who | {"email": email, "note": f"This app could not see where it is printed, but the mailbox exists. {away}".strip()}
-        return OPEN, who | {"email": email, "from": page, "checked": False}  # perhaps the AI made it up
-    if email and at and old != at:
-        ways, why = [f"{name}@{at}"], f"Printed as {email}, which does not work any more. This is the same name at {at}."
-    elif known := at and built(form, who["name"], at):
-        ways, why = [known], "Not printed anywhere. It is built like their other addresses."
-    else:  # nobody shows how they build them, so try what small companies mostly do
-        ways, why = [at and built(f, who["name"], at) for f in ("first", "first.last", "flast")], ""
-    for other in ways:
+            best = LIKELY if away else SURE, who | {"email": email, "from": page, "note": away}
+        elif state == "yes":
+            best = LIKELY if away else SURE, who | {"email": email, "note": f"This app could not see where it is printed, but the mailbox exists. {away}".strip()}
+        else:
+            best = OPEN, who | {"email": email, "from": page, "checked": False}  # perhaps the AI made it up
+        if best[0] == SURE or not look_up:
+            return best
+    if state == "no" and email and at and old != at:
+        first = f"{name}@{at}", f"Printed as {email}, which does not work any more. This is the same name at {at}."
+    else:
+        first = at and built(form, who["name"], at), "Not printed anywhere. It is built like their other addresses."
+
+    def ways():
+        """Addresses to try, and why."""
+        if first[0]:
+            yield first
+        theirs = look_up(who["name"], at) if look_up else None
+        if theirs:
+            yield theirs, "Not printed anywhere. Email Finder Verifier found it."
+        if theirs is None and not first[0]:  # nobody shows how they build them, so try what small companies mostly do
+            yield from ((at and built(f, who["name"], at), "") for f in ("first", "first.last", "flast"))
+
+    for other, why in ways():
         state = exists(other) if other and other != email else "no"
         if state == "yes":
-            return SURE, who | {"email": other, "note": f"{why or 'Not printed anywhere.'} The mailbox exists."}
-        if state in ("any", ""):
+            mine, last = other.partition("@")[0], (_parts(who["name"]) or [""])[-1]
+            whose = "" if mine == name or last in mine else " It shows no last name, so it could be someone else there with the same first name."
+            return LIKELY if whose and "last" in form else SURE, who | {"email": other, "note": f"{why or 'Not printed anywhere.'} The mailbox exists.{whose}"}
+        if state in ("any", "") and not best:
             sure = " Their mail server takes every name, so this app cannot confirm it." if state else ""  # the page looks for "takes every name"
-            return LIKELY if why and state else GUESS, who | {"email": other, "note": (why or "A guess, because nobody's own address is printed.") + sure, "checked": bool(why and state)}
-        if state is None:
-            break
-    return OPEN, who
+            best = LIKELY if why and state else GUESS, who | {"email": other, "note": (why or "A guess, because nobody's own address is printed.") + sure, "checked": bool(why and state)}
+            if not look_up:
+                break
+    return best or (OPEN, who)
 
 
-def find_contact(r: dict, you: dict) -> dict:
-    """Changes for this row: who to write to and who else there is, the website and what the company does. The AI searches the web, then this program checks its answer."""
+def find_contact(r: dict, you: dict, key: str = "") -> dict:
+    """Changes for this row: who to write to and who else there is, the website and what the company does. The AI searches the web, then this program checks its answer.
+    `key` is one for Email Finder Verifier."""
     have, ai = {k: v.lower() if k in ("email", "bad") else v for k, v in r["contact"].items()}, chosen_ai(you, web=True)
     try:
         a = ask(_research(r), ai, web=True) if ai else {}
@@ -278,20 +314,33 @@ def find_contact(r: dict, you: dict) -> dict:
     if not site and not people:
         raise RuntimeError("Nobody found on the web. Add their website, or a contact you know." if ai else "Add their website first, or a contact you know.")
     about, seen, left, takes_all = said(a, "about"), a.get("seen", ()), 3, set()
+    until = time.monotonic() + 90  # some mail servers take a minute for each answer
+    ask_efv = lambda what, **asked: efv(key, what, **asked) if key and time.monotonic() < until else {}  # noqa: E731
 
+    @functools.cache
     def exists(email: str) -> str | None:
         """What `mailbox` says. None when it was not asked."""
         nonlocal left  # 25 checks a day are free: no more than three for one company, and none once somebody can be reached for sure
         at = email.partition("@")[2]
         if email == have.get("bad"):
             return "no"
-        if at in takes_all or not left:
-            return "any" if at in takes_all else None
-        left -= 1
-        answer = mailbox(email)
-        if answer == "any":
+        if ask_efv("verify", email=email).get("verified"):  # its "no" may also mean that it could not tell
+            return "yes"
+        if at not in takes_all:
+            if not left:
+                return None
+            left -= 1
+            answer = mailbox(email)
+            if answer != "any":
+                return answer
             takes_all.add(at)
-        return answer
+        return "" if key else "any"  # with a key, a real one would mostly have been confirmed
+
+    def look_up(name: str, at: str) -> str | None:
+        """The address that Email Finder Verifier finds for this person. "" when it finds none, None when it gave no answer."""
+        words = _parts(name)
+        got = ask_efv("find", domain=at, first_name=words[0], last_name=words[-1]) if at and len(words) > 1 else {}
+        return (got["email"] or "").lower() if "email" in got else None
 
     options, boxes = [], [(email_in(a, "inbox"), said(a, "inbox_page"))]
     for p in people:
@@ -302,7 +351,7 @@ def find_contact(r: dict, you: dict) -> dict:
         if email and shared(email):
             boxes.append((email, page))
             email = ""
-        options.append(_reach(who, email, page, said(a, "form"), site, seen, exists))
+        options.append(_reach(who, email, page, said(a, "form"), site, seen, exists, look_up if key else None))
         if options[-1][0] == SURE:
             left = 0
         elif options[-1][0] == GUESS:

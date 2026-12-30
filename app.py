@@ -31,7 +31,7 @@ from notion import NotionError, Tracker
 from store import load, save
 
 PORT = 8770
-KEYS = ("notion_token", "notion_database", "serpapi_key", "exa_key", "adzuna_id", "adzuna_key", "openalex_key")
+KEYS = ("notion_token", "notion_database", "emailfinder_key", "serpapi_key", "exa_key", "adzuna_id", "adzuna_key", "openalex_key")
 DEFAULT_FORM = {"roles": [], "countries": [], "cities": [], "remote": True, "years": None, "min_salary": 0, "currency": "",
                 "days": 14, "exclude": ["intern", "internship", "trainee", "director", "head of", "vice president", "principal",
                                         "staff", "architect", "manager"],
@@ -106,6 +106,10 @@ def do_bring_in() -> None:
     pipeline.bring_in(list(t.rows()))
 
 
+def find_contact(r: dict, me: dict) -> dict:
+    return outreach.find_contact(r, me, load("keys.json", {}).get("emailfinder_key", ""))
+
+
 def do_prepare() -> None:
     """Get as many emails ready as are left for today: the best fits first, who to write to, then the email."""
     me, q = you(), form()
@@ -127,7 +131,7 @@ def do_prepare() -> None:
             if not r["contact"].get("email") or r["shared"] and searcher and not r.get("searched"):
                 looked += 1
                 try:
-                    found = outreach.find_contact(r, me)
+                    found = find_contact(r, me)
                 except outreach.AiError:
                     raise
                 except (RuntimeError, ValueError, requests.RequestException):  # nobody found there
@@ -388,6 +392,8 @@ def connect(body: dict) -> dict:
     k = load("keys.json", {}) | {n: str(body[n]).strip() for n in KEYS if body.get(n)}
     for n in body.get("forget") or []:
         k.pop(n, None)
+    if body.get("emailfinder_key") and not outreach.efv(k["emailfinder_key"], "credits"):
+        raise ValueError("Email Finder Verifier did not accept this key. Copy it once more, or try again later.")
     name = Tracker(k["notion_token"], k.get("notion_database", "")).name if k.get("notion_token") and not body.get("forget") else ""
     save("keys.json", k)
     return {"tracker": name}
@@ -457,7 +463,7 @@ GET = {"/api/setup": setup, "/api/pipeline": the_list, "/api/entry": entry,
        "/api/prompt": lambda asked: {"prompt": outreach.prompt(pipeline.find(pipeline.rows(), asked.get("id", "")), you())}}
 
 POST = {"/api/update": lambda b: pipeline.update(b["ids"], b["changes"]), "/api/add": lambda b: {"id": pipeline.add(b)["id"]}, "/api/send": send_email, "/api/schedule": schedule,
-        "/api/contact": lambda b: learn(b["id"], outreach.find_contact), "/api/write": lambda b: learn(b["id"], lambda r, me: {"draft": outreach.write(r, me)}),
+        "/api/contact": lambda b: learn(b["id"], find_contact), "/api/write": lambda b: learn(b["id"], lambda r, me: {"draft": outreach.write(r, me)}),
         "/api/you": save_you, "/api/read": lambda b: save_you(outreach.read_resume(b["text"], you())), "/api/resume": save_resume, "/api/connect": connect, "/api/gmail": connect_gmail,
         "/api/answers": lambda b: {"answered": check_answers()}, "/api/stop": lambda b: run.update(stop=True)}
 
