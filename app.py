@@ -27,6 +27,7 @@ import outreach
 import pipeline
 import researchers
 import store
+import sync
 from notion import NotionError, Tracker
 from store import load, save
 
@@ -63,7 +64,7 @@ def you() -> dict:
 
 def tracker() -> Tracker | None:
     k = load("keys.json", {})
-    return Tracker(k["notion_token"], k.get("notion_database", "")) if k.get("notion_token") else None
+    return Tracker(k["notion_token"], k["notion_database"]) if k.get("notion_token") and k.get("notion_database") else None
 
 
 def to_notion(t: Tracker, rows: list[dict]) -> None:
@@ -258,6 +259,11 @@ def checked(body: dict) -> tuple[dict, dict]:
     return r, text
 
 
+def send_now(body: dict) -> None:
+    sync.catch_up()  # perhaps you sent it from another computer a moment ago
+    send_email(body)
+
+
 def send_email(body: dict) -> None:
     """Send it, or note that you sent it yourself."""
     with sending:
@@ -284,17 +290,27 @@ def schedule(body: dict) -> None:
             raise ValueError("Pick a time that is still to come.")
         if on > datetime.now() + timedelta(days=92):
             raise ValueError("That is more than three months away. Check the year.")
-        pipeline.plan(r["id"], {"on": on.isoformat(timespec="minutes"), "made": now(), "attach": bool(body.get("attach"))}, draft=text)
+        pipeline.plan(r["id"], {"on": on.isoformat(timespec="minutes"), "made": now(), "attach": bool(body.get("attach")), "by": sync.computer()}, draft=text)
 
 
 def send_due() -> bool:
     """Send the scheduled email that has waited longest, if its time has come. False when something cannot go out right now."""
-    well = True
-    for due in sorted((r for r in pipeline.rows() if r.get("later") and r["later"]["on"] <= now()), key=lambda r: r["later"]["on"]):
+    well, me = True, sync.computer()
+
+    def waiting():
+        return sorted((r for r in pipeline.rows() if r.get("later") and r["later"]["on"] <= now()), key=lambda r: r["later"]["on"])
+    if waiting() and not sync.catch_up():  # you may have taken it off the schedule on another computer
+        return False
+    for due in waiting():
         later, why = due["later"], ""
-        if later.get("started"):
+        late = datetime.now() - datetime.fromisoformat(later["on"]) > timedelta(hours=LATE_HOURS)
+        if later.get("by", me) != me:  # the other computer sends it
+            if not late:
+                continue
+            why = f"This was to go out on {pipeline.when(later['on'], date.min)} from your other computer, which was not heard of since. Look in your Sent folder before you send it again."
+        elif later.get("started"):
             why = "Job Finder was stopped while it sent this. Look in your Sent folder before you send it again."
-        elif datetime.now() - datetime.fromisoformat(later["on"]) > timedelta(hours=LATE_HOURS):
+        elif late:
             why = f"This was to go out on {pipeline.when(later['on'], date.min)}. This computer was off or offline then, or Job Finder was not running."
         elif due["sent"]:  # a follow-up: they may have answered a minute ago
             try:
@@ -355,6 +371,7 @@ def check_answers() -> int:
 def look_after() -> None:
     """While the page runs: read the inbox every 15 minutes, and search once a day if you turned that on."""
     while True:
+        sync.catch_up()  # another computer may have done both already
         with contextlib.suppress(RuntimeError):  # the page shows what went wrong
             if load("keys.json", {}).get("gmail"):
                 check_answers()
@@ -401,7 +418,7 @@ def connect(body: dict) -> dict:
     ai = next((a for a in outreach.APIS if f"{a}_key" in body), "")
     if ai:  # so that a wrong key, an unknown model or an empty account shows up now, and not at the first email
         outreach.by_key(ai, "Answer with the word yes.", keys=k)
-    name = Tracker(k["notion_token"], k.get("notion_database", "")).name if k.get("notion_token") and not body.get("forget") else ""
+    name = Tracker(k.get("notion_token", ""), k.get("notion_database", "")).name if body.get("notion_token") or body.get("notion_database") else ""
     save("keys.json", k)
     if ai:
         save_you({"ai": ai})
@@ -469,6 +486,7 @@ def logo(site: str) -> str:
 def setup(asked: dict) -> dict:
     k, me = load("keys.json", {}), you()
     return {"form": DEFAULT_FORM | load("form.json", {}), "sources": finder.SOURCES, "connected": {n: bool(k.get(n)) for n in KEYS},
+            "tracker": bool(k.get("notion_token") and k.get("notion_database")), "sync": sync.table().get("url", ""), "computer": sync.computer(),
             "country_sites": finder.country_sites(), "agencies": finder.sites.AGENCIES, "countries": sorted(([c["name"], iso] for iso, c in finder.COUNTRIES.items())),
             "currencies": finder.CURRENCIES, "you": me, "gmail": k.get("gmail", ""), "ais": outreach.ais(), "writer": outreach.ais().get(outreach.chosen_ai(me), ""),
             "searcher": outreach.ais().get(outreach.chosen_ai(me, web=True), ""), "stages": pipeline.STAGES,
@@ -476,14 +494,15 @@ def setup(asked: dict) -> dict:
 
 
 GET = {"/api/setup": setup, "/api/pipeline": the_list, "/api/entry": entry, "/api/funded": funded,
-       "/api/run": lambda asked: run | {"inbox": inbox, "last": {k: v for k, v in load("last.json", {}).items() if k in ("at", "found", "new")}},
+       "/api/run": lambda asked: run | {"inbox": inbox, "sync": sync.status, "last": {k: v for k, v in load("last.json", {}).items() if k in ("at", "found", "new")}},
        "/api/sources": lambda asked: load("last.json", {}).get("sources", {}),
        "/api/people": lambda asked: load("people.json", {"topic": "", "at": "", "people": []}),
        "/api/prompt": lambda asked: {"prompt": outreach.prompt(pipeline.find(pipeline.rows(), asked.get("id", "")), you())}}
 
-POST = {"/api/update": lambda b: pipeline.update(b["ids"], b["changes"]), "/api/add": lambda b: {"id": pipeline.add(b)["id"]}, "/api/send": send_email, "/api/schedule": schedule,
+POST = {"/api/update": lambda b: pipeline.update(b["ids"], b["changes"]), "/api/add": lambda b: {"id": pipeline.add(b)["id"]}, "/api/send": send_now, "/api/schedule": schedule,
         "/api/contact": lambda b: learn(b["id"], find_contact), "/api/write": lambda b: learn(b["id"], lambda r, me: {"draft": outreach.write(r, me)}),
         "/api/you": save_you, "/api/read": lambda b: save_you(outreach.read_resume(b["text"], you())), "/api/resume": save_resume, "/api/connect": connect, "/api/gmail": connect_gmail,
+        "/api/sync": lambda b: sync.disconnect() if b.get("forget") else {"came": sync.connect(str(b.get("notion_token") or "").strip() or load("keys.json", {}).get("notion_token", ""))},
         "/api/answers": lambda b: {"answered": check_answers()}, "/api/stop": lambda b: run.update(stop=True)}
 
 
@@ -555,7 +574,8 @@ class Page(BaseHTTPRequestHandler):
         try:
             body = json.loads(self.rfile.read(size))
             if self.path in POST:
-                return self.send({"ok": True} | (POST[self.path](body) or {}))
+                self.send({"ok": True} | (POST[self.path](body) or {}))
+                return sync.wake.set()
             ok = begin(self.path, body)
             if ok is None:
                 return self.send({"error": "Not found"}, 404)
@@ -674,7 +694,7 @@ if __name__ == "__main__":
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Page)
     except OSError:
         sys.exit(f"Port {PORT} is in use. If Job Finder is already running, open http://127.0.0.1:{PORT}")
-    for work in (look_after, send_on_time):
+    for work in (look_after, send_on_time, sync.keep):
         threading.Thread(target=work, daemon=True).start()
     print(f"Job Finder is running at http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
     if not os.environ.get("NO_BROWSER"):

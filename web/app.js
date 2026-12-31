@@ -32,7 +32,7 @@ document.addEventListener('click', (e) => {  // links inside the app change the 
 
 function drawSide() {
   const { goal, sent, planned, left, ready } = S.today, needs = S.rows.filter((r) => r.due).length, { run, setup } = S;
-  const looks = JSON.stringify([page, S.version, run, setup.you, setup.gmail, new Date().getMinutes()]);
+  const looks = JSON.stringify([page, S.version, { ...run, sync: [run.sync?.error, run.sync?.left, !run.sync?.at] }, setup.you, setup.gmail, setup.sync, new Date().getMinutes()]);
   if (looks === drawn) return;  // so that the keyboard focus is not lost for nothing
   drawn = looks;
   const today = S.rows.filter((r) => r.next.text === 'Ready to send'), scheduled = S.rows.filter((r) => r.later).sort((a, b) => a.later.on.localeCompare(b.later.on));
@@ -49,7 +49,7 @@ function drawSide() {
       scheduled.length > 0 && h('div', { class: 'line' }, `${scheduled.length} scheduled`, h('button', { type: 'button', title: `The next one goes out ${moment(scheduled[0].later.on)}`, onclick: () => go('pipeline', scheduled[0].id) }, 'Show', icon('right', 12))),
       prepares && h('button', { type: 'button', class: 'plain', title: `For your ${left} best matches, ${setup.writer} finds who to write to and writes the email. You read and send them.`, onclick: attempt(() => begin('prepare')) }, icon('spark', 14), `Write ${left} with AI`),
       run.active ? h('div', { class: 'note' }, h('span', { class: 'spin' }), h('span', null, run.step, run.what === 'do_prepare' && h('button', { type: 'button', class: 'link', onclick: attempt(async () => { await api('stop', {}); toast('Stops after this company'); }) }, ' Stop')))
-        : h('div', { class: 'note' }, icon('clock', 14), h('span', null, run.last?.at ? `Searched ${ago(run.last.at)}` : 'No search yet', setup.gmail && h('br'), setup.gmail && (run.inbox?.error ? h('span', { class: 'error' }, run.inbox.error) : `Inbox read ${run.inbox?.at ? ago(run.inbox.at) : 'soon'}`)))),
+        : h('div', { class: 'note' }, icon('clock', 14), h('span', null, run.last?.at ? `Searched ${ago(run.last.at)}` : 'No search yet', setup.gmail && h('br'), setup.gmail && (run.inbox?.error ? h('span', { class: 'error' }, run.inbox.error) : `Inbox read ${run.inbox?.at ? ago(run.inbox.at) : 'soon'}`), setup.sync && [h('br'), settings.inNotion()]))),
     h('a', { class: 'mine', href: '/?page=settings', 'data-go': 'settings', title: setup.gmail || 'Connect Gmail' }, icon('mail', 15), h('span', { class: 'cut' }, setup.gmail || 'Connect Gmail')));
 }
 function logo() {
@@ -58,7 +58,7 @@ function logo() {
   return t.content.firstChild;
 }
 
-const ENDED = { do_search: () => `${S.run.last.new} new ${S.run.last.new === 1 ? 'job is' : 'jobs are'} in your pipeline`, do_prepare: () => `${S.today.ready} ready to send`, do_bring_in: () => 'Your Notion tracker is in the pipeline', do_save: () => 'Copied to Notion' };
+const ENDED = { do_search: () => `${S.run.last.new} new ${S.run.last.new === 1 ? 'job is' : 'jobs are'} in your pipeline`, do_prepare: () => `${S.today.ready} ready to send`, do_bring_in: () => 'Your Notion tracker is in the pipeline', do_save: () => 'Copied to your tracker in Notion' };
 onChange((what) => {
   if (!page) return;
   if (what.ended) {

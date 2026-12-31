@@ -52,7 +52,7 @@ function jobs() {
   return [h('div', null, form), h('div', null,
     h('section', { class: 'card' }, h('header', null, icon('spark'), h('h2', null, 'Search now')),
       h('div', { style: 'display: grid; gap: 12px; margin: 14px 0' }, h('label', { class: 'field' }, 'Posted in the last', h('select', { class: 'quiet', id: 'days' }, [[1, '24 hours'], [3, '3 days'], [7, '7 days'], [14, '14 days'], [30, '30 days'], [60, '60 days']].map(([v, t]) => h('option', { value: v, selected: v === f.days }, t)))),
-        setup.connected.notion_token && field('Also copy to Notion, at most', 'save_max', { type: 'number', min: 0, max: 1000, value: f.save_max, id: 'save_max' })),
+        setup.tracker && field('Also copy to your own Notion tracker, at most', 'save_max', { type: 'number', min: 0, max: 1000, value: f.save_max, id: 'save_max' })),
       h('button', { type: 'button', class: 'main', id: 'run', style: 'width: 100%; height: 40px', onclick: () => form.requestSubmit() }, 'Find jobs'),
       h('label', { class: 'row small soft', style: 'margin-top: 14px' }, h('span', { class: 'grow' }, 'Search every day while this app is open'), h('input', { type: 'checkbox', class: 'toggle', checked: setup.you.daily, onchange: attempt((e) => saveYou({ daily: e.target.checked })) })), h('div', { id: 'state' })),
     h('section', { class: 'card' }, h('header', null, icon('clock'), h('h2', null, 'New jobs every morning')), h('p', null, 'Paste this into the AI app you already pay for. It sends you the new jobs, also when this computer is off.'),

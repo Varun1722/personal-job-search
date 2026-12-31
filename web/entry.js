@@ -234,7 +234,7 @@ function mailCard(r) {
     r.wrote_before && !n && !later && h('p', { class: 'warn' }, `${r.wrote_before.planned ? 'An email to this address goes out' : 'You already wrote to this address'} on ${day(r.wrote_before.at)}, about ${[r.wrote_before.role, r.wrote_before.company].filter(Boolean).join(' at ')}. `, button(null, 'Open it', () => open(r.wrote_before.id))),
     r.contact.email && doubt && !later && h('p', { class: 'warn' }, r.contact.from ? 'The AI named this address, but this app could not see it on the page. Look yourself first. ' : 'This app could not confirm this address, so it may not exist. ', check, ' · ', button(null, 'It is right', () => change(r.id, { contact: { ...r.contact, checked: true, from: r.contact.from || 'you', note: '' } }))),
     h('div', { class: 'under' }, helper, resume, source, h('span', { class: 'grow' }), saved, count),
-    later && h('p', { class: 'warn soft' }, 'It goes out from this computer, so leave it on with Job Finder running. If it is off then, the email goes out when it is back. If that is hours later, it waits here for you.'),
+    later && h('p', { class: 'warn soft' }, `It goes out from ${(later.by ?? setup.computer) === setup.computer ? 'this computer, so leave it on' : 'your other computer, where you scheduled it, so leave that one on'} with Job Finder running. If it is off then, the email goes out when it is back. If that is hours later, it waits here for you.`),
     foot), { show });
 }
 

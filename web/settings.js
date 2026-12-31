@@ -1,5 +1,5 @@
 // How your emails read, what is connected, and how much a day.
-import { ago, api, attempt, dialog, field, h, icon, outside, toast } from './ui.js';
+import { $, ago, api, attempt, dialog, field, fill, h, icon, outside, toast } from './ui.js';
 import { S, begin, loadSetup, refresh, saveYou } from './state.js';
 
 let main;
@@ -10,7 +10,11 @@ export function draw(into) {
     h('div', null, emails(), byKey(), notion(), keys(), data()), h('div', null, gmail(), goal())))));
   main.querySelector('.scroll').scrollTop = at;
 }
-export const changed = (what) => { if (what === 'setup' || what.ended) draw(main); };
+export function changed(what) {
+  if (what === 'setup' || what.ended) return draw(main);
+  const at = $('#in-notion', main);
+  if (at) fill(at, inNotion());
+}
 
 const line = (label, value, onclick, unset) => h('button', { type: 'button', class: 'line', onclick }, h('span', { class: 'name' }, label), h('span', { class: 'value' + (unset ? ' unset' : '') }, value), icon('right', 13));
 const toggle = (label, key, text) => h('label', { class: 'line' }, h('span', { class: 'name' }, label), h('span', { class: 'value' }, text), h('input', { type: 'checkbox', class: 'toggle', checked: S.setup.you[key], onchange: attempt((e) => saveYou({ [key]: e.target.checked })) }));
@@ -42,16 +46,26 @@ function byKey() {
     }));
 }
 
+/** How far your list and the one in Notion are the same. The sidebar shows it too. */
+export function inNotion() {
+  const { at, error, left } = S.run.sync ?? {};
+  return error ? h('span', { class: 'error' }, error) : left ? `Sending to Notion, ${left} left` : at ? `Synced with Notion ${ago(at)}` : 'Connecting to Notion';
+}
 function notion() {
-  const c = S.setup.connected, busy = S.run.active;
-  return h('section', { class: 'card rows' }, h('header', null, icon('pipeline'), h('h2', null, 'Notion'), c.notion_token && h('span', { class: 'badge' }, 'Connected')), h('p', null, 'Optional. Bring in a tracker you already have, or keep a copy there.'),
-    line(c.notion_token ? 'Your tracker' : 'Connect', c.notion_token ? 'Change the token or the link' : 'A token and the link to your table', () => dialog({ title: 'Connect Notion', hint: 'The table stays yours: this app only adds rows to it.', fields: [
-      field('Notion token', 'notion_token', { type: 'password', placeholder: c.notion_token ? 'Saved. Leave empty to keep it.' : '', autocomplete: 'off' }),
-      h('p', { class: 'small soft' }, 'Create one at ', outside('https://www.notion.so/developers/tokens', 'notion.so/developers/tokens', icon('out', 11)), ' with the Notion API capability.'),
-      field('Link to the table', 'notion_database', { placeholder: c.notion_database ? 'Saved. Leave empty to keep it.' : 'https://www.notion.so/', autocomplete: 'off' })], button: 'Connect',
-    async save(given) { const { tracker } = await api('connect', given); await loadSetup(); toast(tracker ? `Connected to “${tracker}”` : 'Saved'); } })),
-    c.notion_token && h('button', { type: 'button', class: 'line', disabled: busy, onclick: attempt(async () => { await begin('bring'); draw(main); }) }, h('span', { class: 'name' }, 'Bring it in'), h('span', { class: 'value' }, busy ? S.run.step || 'Something is running' : 'Copy every row of your tracker into the pipeline'), icon('right', 13)),
-    c.notion_token && h('button', { type: 'button', class: 'line', onclick: attempt(async () => { await api('connect', { forget: ['notion_token'] }); await loadSetup(); }) }, h('span', { class: 'name' }, 'Disconnect'), h('span', { class: 'value soft' }, 'Forget the token')));
+  const { connected: c, sync, tracker } = S.setup, busy = S.run.active, saved = c.notion_token ? 'Saved. Leave empty to keep it.' : '';
+  const token = (hint) => [h('ol', { class: 'tips' }, h('li', null, '1. Open ', outside('https://www.notion.so/developers/tokens', 'notion.so/developers/tokens', icon('out', 11)), ' and make a new token.'), h('li', null, '2. Allow it the Notion API, and let it last a year.'), h('li', null, '3. Copy it into this box.')),
+    field('Notion token', 'notion_token', { type: 'password', required: !saved, placeholder: saved, autocomplete: 'off', hint })];
+  const share = () => dialog({ title: 'One list on all your computers', hint: 'Job Finder makes a private table in your Notion and keeps your list the same there. Do this once on each computer, always with the same Notion.', button: 'Connect',
+    fields: token('Your companies, contacts, emails, notes and search settings go into that table. Your resume, passwords and keys stay on this computer.'),
+    async save(given) { const { came } = await api('sync', given); await Promise.all([loadSetup(), refresh()]); toast(came ? `${came} ${came === 1 ? 'entry' : 'entries'} came in from Notion` : 'Connected. Your list goes to Notion now'); } });
+  return h('section', { class: 'card rows' }, h('header', null, icon('pipeline'), h('h2', null, 'Notion'), sync && h('span', { class: 'badge' }, 'Connected')), h('p', null, 'Optional. One list on all your computers, through a private table in your own Notion.'),
+    sync ? [h('a', { class: 'line', href: sync, target: '_blank', rel: 'noopener noreferrer' }, h('span', { class: 'name' }, 'Your list'), h('span', { class: 'value', id: 'in-notion' }, inNotion()), icon('out', 13)), line('Token', 'Saved. Notion lets it last a year at most', share)]
+      : line('One list everywhere', 'Connect', share, true),
+    line('A tracker you have', tracker ? 'Connected. New jobs can be copied there too' : 'Bring in a table that you made in Notion yourself', () => dialog({ title: 'Your own tracker', hint: 'The table stays yours: this app only adds rows to it.', fields: [saved ? null : token(),
+      field('Link to the table', 'notion_database', { required: !tracker, placeholder: tracker ? 'Saved. Leave empty to keep it.' : 'https://www.notion.so/', autocomplete: 'off' })], button: 'Connect',
+    async save(given) { const { tracker: name } = await api('connect', given); await loadSetup(); toast(name ? `Connected to “${name}”` : 'Saved'); } }), !tracker),
+    tracker && h('button', { type: 'button', class: 'line', disabled: busy, onclick: attempt(async () => { await begin('bring'); draw(main); }) }, h('span', { class: 'name' }, 'Bring it in'), h('span', { class: 'value' }, busy ? S.run.step || 'Something is running' : 'Copy every row of your tracker into the pipeline'), icon('right', 13)),
+    c.notion_token && h('button', { type: 'button', class: 'line', onclick: attempt(async () => { await api('sync', { forget: true }); await loadSetup(); }) }, h('span', { class: 'name' }, 'Disconnect'), h('span', { class: 'value soft' }, 'Forget the token. Your list stays here and in Notion')));
 }
 
 const SITES = [['People’s own addresses', ['emailfinder_key'], 'Email Finder Verifier key', 'https://my.emailfinderverifier.com/sign-up', 'Free. Finds and confirms the address of up to 10,000 people'], ['Google Jobs', ['serpapi_key'], 'SerpApi key', 'https://serpapi.com/users/sign_up', '250 free searches a month'], ['Exa', ['exa_key'], 'Exa key', 'https://dashboard.exa.ai/api-keys', '$10 of free credit a month, about 200 searches of one role in one country'],
@@ -64,7 +78,7 @@ function keys() {
     async save(given) { await api('connect', given); await loadSetup(); toast('Saved'); } }), !c[fields[0]])));
 }
 
-const data = () => h('section', { class: 'card' }, h('header', null, icon('file'), h('h2', null, 'Your data')), h('p', null, 'Everything is in the data folder of this app, on this computer only. The pipeline is one file, pipeline.json, and data/backup keeps a copy for each day of the week.'));
+const data = () => h('section', { class: 'card' }, h('header', null, icon('file'), h('h2', null, 'Your data')), h('p', null, `Everything is in the data folder of this app, on this computer${S.setup.sync ? '. Your list and search settings are in your Notion too' : ' only'}. The pipeline is one file, pipeline.json, and data/backup keeps a copy for each day of the week.`));
 
 function gmail() {
   const { gmail: address } = S.setup, { inbox } = S.run;

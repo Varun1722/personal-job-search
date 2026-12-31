@@ -1,4 +1,6 @@
 """Run: uv run test_finder.py"""
+import contextlib
+import copy
 import http.client
 import json
 import re
@@ -6,10 +8,12 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
+from email.utils import format_datetime
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs
 
 import requests
 
@@ -21,6 +25,7 @@ import outreach
 import pipeline
 import researchers
 import store
+import sync
 
 FORM = {"roles": ["AI engineer", "data scientist"], "countries": ["IN"], "remote": True, "years": 2, "min_salary": 2100000,
         "currency": "INR", "days": 14, "exclude": ["intern"], "sources": ["indeed"], "save_max": 10}
@@ -36,6 +41,9 @@ class Data(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.patch(store, "DATA", Path(folder.name))
+        self.patch(sync, "COMPUTER", Path(folder.name) / ".computer")
+        self.patch(sync, "_memory", {"since": None, "refused": {}})
+        self.patch(sync, "status", dict(sync.status))
 
     def patch(self, target, name, new):
         patch = mock.patch.object(target, name, new)
@@ -1357,6 +1365,19 @@ class Page(Data):
             self.assertEqual(self.ask(path, body, **headers)[0], want, (path, headers))
         self.assertEqual(pipeline.rows(), [])
 
+    def test_notion_on_and_off(self):
+        there = NotionServer()
+        self.patch(requests.Session, "request", mock.Mock(side_effect=there.request))
+        id = self.row()
+        self.assertEqual(self.ask("/api/sync", {"notion_token": " secret-token "}), (200, {"ok": True, "came": 0}))
+        sync.look()
+        setup = self.ask("/api/setup")[1]
+        self.assertNotIn("secret-token", json.dumps(setup))
+        self.assertEqual((setup["sync"], setup["tracker"], len(there.cells(id))), ("https://www.notion.so/database0", False, 1))
+        self.assertEqual(self.ask("/api/sync", {"notion_token": ""})[0], 200)  # keeps the saved one
+        self.ask("/api/sync", {"forget": True})
+        self.assertEqual((self.ask("/api/setup")[1]["sync"], len(pipeline.rows()), len(there.tables)), ("", 1, 1))
+
     def test_the_news_is_not_read_every_time(self):
         news = mock.Mock(return_value=[{"company": "Acme"}])
         self.patch(finder.sites, "just_raised", news)
@@ -1576,10 +1597,436 @@ class NotionWrites(unittest.TestCase):
         self.assertNotIn(",", sent["properties"]["Source"]["select"]["name"])
         self.assertNotIn("Pay", sent["properties"])  # the database has no such column
 
+    def test_asks_for_every_column(self):
+        t = self.tracker()
+        self.replies += [{"results": []}]
+        self.assertEqual(list(t.rows()), [])
+        self.assertEqual(parse_qs(self.calls[-1][2]["params"])["filter_properties"], list(self.COLUMNS))  # else Notion only sends the first one
+
     def test_bad_token_is_explained(self):
         self.replies[:] = [401]
         with self.assertRaisesRegex(notion.NotionError, "token"):
             self.tracker()
+
+
+class NotionServer:
+    """As much of Notion as the shared list needs, with the limits in its documentation."""
+
+    def __init__(self):
+        self.clock = datetime.now(timezone.utc)
+        self.tables, self.pages, self.writes, self.search_lags, self.late, self.lost, self.down, self.hidden = [], {}, 0, False, {}, 0, False, []
+
+    def request(self, method, url, timeout, params=None, json=None):
+        if self.down:
+            raise requests.ConnectionError
+        path = url.removeprefix(notion.API)
+        code, answer = getattr(self, f"{method.lower()}_{path.split('/')[1]}")(path, params, json or {})
+        if self.lost and method == "POST" and path == "/pages":  # it was saved, but nobody hears of it
+            self.lost -= 1
+            raise requests.ConnectionError
+        return mock.Mock(status_code=code, ok=code == 200, headers={"Date": format_datetime(self.clock, usegmt=True)}, json=lambda: copy.deepcopy(answer))
+
+    def now(self):
+        return self.clock.replace(second=0).strftime("%Y-%m-%dT%H:%M:00.000Z")  # Notion rounds it down
+
+    def post_search(self, path, params, body):
+        return 200, {"results": [t for t in self.tables if not t["in_trash"]] if not self.search_lags else []}
+
+    def post_databases(self, path, params, body):
+        n = len(self.tables)
+        self.tables.append({"id": f"source-{n}", "created_time": self.now(), "properties": body["initial_data_source"]["properties"], "in_trash": False,
+                            "parent": {"type": "database_id", "database_id": f"data-base-{n}"}})
+        return 200, {"id": f"data-base-{n}", "created_time": self.now(), "data_sources": [{"id": f"source-{n}"}]}
+
+    def get_data_sources(self, path, params, body):
+        return 200, {"properties": {c: {"id": f"id of {c}"} for c in sync.COLUMNS}}
+
+    def get_views(self, path, params, body):
+        return 200, {"results": [{"id": "view"}]}
+
+    def patch_views(self, path, params, body):
+        self.hidden = [p["property_id"] for p in body["configuration"]["properties"] if not p["visible"]]
+        return 200, {}
+
+    def post_data_sources(self, path, params, body):
+        since = body.get("filter", {}).get("last_edited_time", {}).get("on_or_after", "")
+        rows = sorted((p for p in self.pages.values() if p["table"] == path.split("/")[2] and not p["in_trash"] and p["last_edited_time"][:16] >= since[:16]), key=lambda p: p["created_time"])
+        at, asked = int(body.get("start_cursor", 0)), parse_qs(params)["filter_properties"]
+        answer = [p | {"properties": {c: self.late.pop((p["id"], c), p["properties"][c]) for c in asked}} for p in rows[at:at + 2]]  # never as many as you ask for
+        return 200, {"results": answer, "next_cursor": str(at + 2) if at + 2 < len(rows) else None}
+
+    def saved(self, page, body):
+        for name, value in body.get("properties", {}).items():
+            [(kind, v)] = value.items()
+            if kind in ("title", "rich_text"):
+                if len(v) > 100 or any(len(t["text"]["content"].encode("utf-16-le")) > 4000 for t in v):
+                    return 400, {"message": "too long"}
+                v = [{"plain_text": t["text"]["content"]} for t in v]
+            page["properties"][name] = {"type": kind, kind: v}
+        self.writes += 1
+        page |= {"in_trash": body.get("in_trash", page["in_trash"]), "last_edited_time": self.now()}
+        self.pages[page["id"]] = page
+        return 200, page
+
+    def post_pages(self, path, params, body):
+        empty = {c: {"type": next(iter(kind)), next(iter(kind)): None} for c, kind in sync.COLUMNS.items()}
+        return self.saved({"id": f"page-{len(self.pages)}", "table": body["parent"]["data_source_id"], "created_time": self.now(), "in_trash": False, "properties": empty}, body)
+
+    def patch_pages(self, path, params, body):
+        page = self.pages.get(path.split("/")[2])
+        return self.saved(copy.deepcopy(page), body) if page else (404, {"message": "gone"})
+
+    def cells(self, id):
+        """Every page that holds this entry, as {column: what it shows}."""
+        found = [{"page": p["id"]} | {c: notion.shown(v) for c, v in p["properties"].items()} for p in self.pages.values() if not p["in_trash"]]
+        return [c for c in found if c[sync.DATA] and json.loads(c[sync.DATA])["id"] == id]
+
+
+class OneList(Data):
+    """Two computers, "a" and "b", with one Notion between them."""
+
+    def setUp(self):
+        super().setUp()
+        self.notion, self.memory, self.folder = NotionServer(), {}, store.DATA
+        self.patch(requests.Session, "request", mock.Mock(side_effect=self.notion.request))
+
+    @contextlib.contextmanager
+    def on(self, name):
+        folder = self.folder / name
+        folder.mkdir(exist_ok=True)
+        with (mock.patch.object(store, "DATA", folder), mock.patch.object(sync, "COMPUTER", folder / ".computer"),
+              mock.patch.object(sync, "_memory", self.memory.setdefault(name, {"since": None, "refused": {}}))):
+            yield
+
+    def look(self, *names):
+        for name in names:
+            self.notion.clock += timedelta(minutes=1)
+            with self.on(name):
+                sync.look()
+
+    def both(self, **given):
+        """One entry that both computers have."""
+        with self.on("a"):
+            store.save("form.json", FORM)
+            id = self.row(**given)
+            sync.connect("t")
+        with self.on("b"):
+            sync.connect("t")
+        self.look("a", "b")
+        return id
+
+    def lists(self):
+        out = []
+        for name in "ab":
+            with self.on(name):
+                out.append(sorted(pipeline.rows(), key=lambda r: r["id"]))
+        return out
+
+    def same(self):
+        """What both have by now. Fails when it is not the same, or when they would go on writing."""
+        self.look("a", "b", "a", "b")
+        writes, (a, b) = self.notion.writes, self.lists()
+        self.look("a", "b")
+        self.assertEqual((a, self.notion.writes), (b, writes))
+        return a
+
+    def test_a_new_computer_gets_everything(self):
+        text = "Résumé 🚀\nनमस्ते " * 500
+        with self.on("a"):
+            store.save("keys.json", {"gmail": "sam@x.test", "gmail_password": "secret-word", "notion_database": "https://notion.so/old"})
+            store.save("profile.json", {"name": "Sam Poe", "resume": {"name": "cv.pdf"}, "ai": "codex"})
+            store.save("form.json", FORM)
+            for n in range(5):
+                self.row(company=f"Firm {n}", notes=text, draft={"subject": "Hi", "body": text})
+            with pipeline.changing() as have:
+                del have[0]["ideas"]  # from a version that did not have it yet
+            self.assertEqual(sync.connect("t"), 0)
+            self.assertIsNone(app.tracker())  # the link was left over from a tracker that is no longer connected
+        self.look("a")
+        with self.on("b"):
+            store.save("form.json", {"roles": ["Cook"], "days": 3})  # you looked around there first
+            self.assertEqual(sync.connect("t"), 5)
+            me, writes = app.you(), self.notion.writes
+            self.assertEqual((me["name"], me["resume"], me["ai"], app.form()["roles"]), ("Sam Poe", None, "auto", FORM["roles"]))
+            sync.look()
+            self.assertEqual(self.notion.writes, writes)  # there is nothing to send back
+            app.save_you({"goal": 7})
+        self.assertEqual([r["notes"] for r in self.same()], [text] * 5)
+        with self.on("a"):
+            self.assertEqual((app.you()["goal"], app.you()["resume"]), (7, {"name": "cv.pdf"}))
+        self.assertNotIn("secret-word", json.dumps(self.notion.pages))
+        self.assertEqual((len(self.notion.tables), len(self.notion.pages), self.notion.hidden), (1, 6, [f"id of {sync.DATA}"]))  # the entries and the settings
+
+    def test_changes_on_both_are_put_together(self):
+        id = self.both()
+        with self.on("a"):
+            pipeline.update([id], {"stage": "Applied"})
+            other = self.row(company="Beta")
+        with self.on("b"):
+            pipeline.update([id], {"notes": "Ask about the team"})
+        r = pipeline.find(self.same(), id)
+        self.assertEqual((r["stage"], r["notes"], [x["what"] for x in r["log"]], len(self.lists()[1])), ("Applied", "Ask about the team", ["Applied"], 2))
+        for name, at, stage in (("a", "2030-01-01T10:00:00", "Rejected"), ("b", "2030-01-01T10:00:05", "Interview")):
+            with self.on(name), mock.patch.object(pipeline, "stamp", return_value=at):
+                pipeline.update([id], {"stage": stage})
+                pipeline.update([other], {"stage": stage} if name == "a" else {"role": "ML engineer"})
+        r = pipeline.find(self.same(), id)
+        self.assertEqual((r["stage"], [x["what"] for x in r["log"]]), ("Interview", ["Applied", "Rejected", "Interview"]))  # the last one counts, and nothing is lost
+
+    def shows_again(self, old):
+        """The next look at Notion still gets this row as it was before."""
+        for c in sync.COLUMNS:
+            self.notion.late[old["page"], c] = {"type": "rich_text", "rich_text": [{"plain_text": old[c]}]}
+
+    def test_a_late_answer_undoes_nothing(self):
+        id = self.both()
+        [old] = self.notion.cells(id)
+        with self.on("a"):
+            pipeline.record_sent(id, "Hello", "Hi Ann", "gmail", "<1>")
+        self.look("a")
+        self.shows_again(old)
+        self.look("a")
+        self.shows_again(old)  # and "b" saves something without having seen the email
+        with self.on("b"):
+            pipeline.update([id], {"notes": "Ask about the team"})
+        self.look("b")
+        r = pipeline.find(self.same(), id)
+        self.assertEqual((r["stage"], len(r["sent"]), r["notes"]), ("Contacted", 1, "Ask about the team"))
+
+    def test_back_to_an_earlier_value(self):
+        self.both()
+        for name, goal in (("a", 5), ("a", 7), ("b", 5), ("a", 9), ("a", 5)):  # settings have no time of their own
+            with self.on(name):
+                app.save_you({"goal": goal})
+            self.look(name)
+        self.same()
+        for name in "ab":
+            with self.on(name):
+                self.assertEqual(app.you()["goal"], 5)
+
+    def test_a_change_that_arrives_much_later(self):
+        id = self.both()
+        [old] = self.notion.cells(id)
+        page = copy.deepcopy(self.notion.pages[old["page"]])
+        with self.on("a"):
+            pipeline.update([id], {"stage": "Applied"})
+        self.same()
+        self.notion.pages[old["page"]] = page | {"last_edited_time": self.notion.now()}  # the row in Notion is the old one again
+        self.memory["b"]["since"] = None  # the next start puts it right
+        self.assertEqual(pipeline.find(self.same(), id)["stage"], "Applied")
+        self.assertEqual(self.notion.cells(id)[0]["Stage"], "Applied")
+
+    def test_both_read_the_same_inbox(self):
+        id = self.both(sent=[{"at": days_ago(3), "to": "ann@acme.test", "subject": "Hello", "body": "Hi", "how": "gmail", "id": "<1>"}], stage="Contacted")
+        answer = {"id": "<2>", "refs": ["<1>"], "from": "ann@acme.test", "name": "Ann", "subject": "Re: Hello", "at": days_ago(0), "text": "Yes!", "kind": "reply"}
+        stranger = {"id": "<3>", "refs": [], "from": "bo@agency.test", "name": "Bo", "subject": "A job for you", "at": days_ago(0), "text": "Hi", "kind": "offer"}
+        for name, at in (("a", "2030-01-01T10:00:00"), ("b", "2030-01-01T10:00:07")):
+            with self.on(name), mock.patch.object(pipeline, "stamp", return_value=at):
+                pipeline.take_answers([answer, stranger])
+        have = self.same()
+        r = pipeline.find(have, id)
+        self.assertEqual((len(have), r["stage"], r["seen"], [x["what"] for x in r["log"]]), (2, "Replied", ["<2>"], ["Ann Roe answered"]))
+
+    def test_a_lost_answer_leaves_no_second_row(self):
+        with self.on("a"):
+            id = self.row()
+            sync.connect("t")
+            self.notion.lost = 1
+            with self.assertRaises(notion.Unreachable):
+                sync.look()
+        self.look("a", "a")
+        self.assertEqual((len(self.notion.cells(id)), len(self.notion.cells(sync.SETTINGS))), (1, 0))
+        with self.on("b"):
+            sync.connect("t")
+        [first] = [p for p in self.notion.pages.values() if not p["in_trash"]]
+        for copy_id in ("a copy", "z copy"):  # or Notion showed the first one too late. Every computer goes on with the same one
+            self.notion.pages[copy_id] = copy.deepcopy(first) | {"id": copy_id, "last_edited_time": self.notion.now(), "in_trash": False}
+            self.same()
+            self.assertEqual([c["page"] for c in self.notion.cells(id)], ["a copy"])
+
+    def test_the_same_job_found_on_both(self):
+        self.both()
+        found = {"stage": "Found", "contact": {}, "role": "ML engineer"}
+        with self.on("a"):
+            self.row(**found, id="1", company="Beta"), self.row(**found, id="3", company="Gamma")
+        with self.on("b"):
+            self.row(**found, id="2", company="Beta"), self.row(**found, id="4", company="Gamma")
+            pipeline.update(["4"], {"stage": "Applied"})
+        self.assertEqual({r["id"]: r["stage"] for r in self.same() if r["role"] == "ML engineer"}, {"1": "Found", "4": "Applied"})  # the one that you worked on stays
+        self.assertEqual([len(self.notion.cells(id)) for id in "1234"], [1, 0, 0, 1])
+
+    def test_a_change_in_notion_itself(self):
+        id = self.both()
+        [row] = self.notion.cells(id)
+        cells = self.notion.pages[row["page"]]
+        cells["properties"] |= {"Stage": {"type": "select", "select": {"name": "Applied"}}, "Notes": {"type": "rich_text", "rich_text": [{"plain_text": "Sent from my phone"}]}}
+        cells["last_edited_time"] = self.notion.now()
+        r = pipeline.find(self.same(), id)
+        self.assertEqual((r["stage"], r["notes"], bool(r["applied"]), [x["what"] for x in r["log"]]), ("Applied", "Sent from my phone", True, ["Applied"]))
+        cells = self.notion.pages[row["page"]]
+        cells["properties"]["Stage"] = {"type": "select", "select": {"name": "My own word"}}
+        cells["last_edited_time"] = self.notion.now()
+        self.assertEqual(pipeline.find(self.same(), id)["stage"], "Applied")
+
+    def test_deleted_in_notion(self):
+        id = self.both()
+        with self.on("a"):
+            found = self.row(company="Beta", stage="Found")
+        self.same()
+        for x in (id, found):
+            self.notion.pages[self.notion.cells(x)[0]["page"]]["in_trash"] = True
+        for memory in self.memory.values():  # both start again
+            memory["since"] = None
+        self.assertEqual([r["id"] for r in self.same()], [id])  # what you work on is never lost by accident
+        self.assertEqual((len(self.notion.cells(id)), len(self.notion.cells(found))), (1, 0))
+        for p in self.notion.pages.values():
+            p["in_trash"] = True
+        self.memory["a"]["since"] = None
+        with self.on("a"):
+            with self.assertRaisesRegex(notion.NotionError, "trash"):  # the whole table: the list here stays
+                sync.look()
+            self.assertEqual(len(pipeline.rows()), 1)
+            sync.disconnect()
+            sync.connect("t")
+        self.look("a")
+        self.assertEqual(len(self.notion.cells(id)), 1)
+
+    def test_old_search_results_go_everywhere(self):
+        self.both()
+        with self.on("a"):
+            id = self.row(company="Beta", stage="Found")
+            kept = self.row(company="Gamma", stage="Found", created=days_ago(1))
+        self.same()
+        with mock.patch.object(pipeline, "date", mock.Mock(today=lambda: date.today() + timedelta(days=40))):
+            with self.on("a"):
+                pipeline.add_found([])
+            self.look("a")
+            self.memory["b"]["since"] = None
+            self.assertEqual({r["id"] for r in self.same()} & {id, kept}, {kept})
+        self.assertEqual(self.notion.cells(id), [])
+        with self.on("a"):
+            store.save(pipeline.FILE, [])  # the file got lost: Notion still has everything
+        self.assertEqual(len(self.same()), 2)
+
+    def test_two_tables_become_one(self):
+        self.notion.search_lags = True
+        self.both()
+        with self.on("b"):
+            self.row(company="Beta")
+        self.look("b")
+        self.assertEqual((len(self.notion.tables), len(self.lists()[1])), (2, 1))
+        self.notion.search_lags = False
+        self.assertEqual(len(self.same()), 2)
+
+    def test_one_bad_entry_does_not_stop_the_others(self):
+        with self.on("a"):
+            bad, good = self.row(company="Bad", about="x" * 210_000), self.row(company="Good")
+            sync.connect("t")
+            sync.look()
+            self.assertIn("“Bad”", sync.status["error"])
+            writes = self.notion.writes
+            sync.look()
+            self.assertEqual((len(self.notion.cells(good)), len(self.notion.cells(bad)), self.notion.writes), (1, 0, writes))
+            pipeline.update([bad], {"about": "short"})
+            sync.look()
+            self.assertEqual((len(self.notion.cells(bad)), sync.status["error"]), (1, ""))
+
+    # ---- no email goes out twice ----
+
+    def due(self, name, hours=0):
+        """Look for scheduled emails on this computer, so many hours from now. Returns how many went out."""
+        before = mail.send.call_count
+        with self.on(name), mock.patch.object(app, "datetime", mock.Mock(now=lambda: datetime.now() + timedelta(hours=hours), fromisoformat=datetime.fromisoformat)):
+            app.send_due()
+        return mail.send.call_count - before
+
+    def planned(self, **given):
+        """An entry with an email that computer "a" sends in an hour."""
+        self.patch(mail, "send", mock.Mock(side_effect=lambda *a: f"<sent{mail.send.call_count}>"))
+        self.patch(app, "check_answers", mock.Mock())
+        id = self.both(**given)
+        for name in "ab":
+            with self.on(name):
+                store.save("keys.json", store.load("keys.json", {}) | {"gmail": "sam@x.test", "gmail_password": "p"})
+        with self.on("a"):
+            app.schedule({"id": id, "after": 0, "on": (datetime.now() + timedelta(hours=1)).isoformat(timespec="minutes"), "subject": "Hello", "body": "Hi Ann"})
+        self.look("a", "b")
+        return id
+
+    def test_only_one_computer_sends(self):
+        id = self.planned()
+        self.assertEqual([self.due("b", 2), self.due("a", 2), self.due("a", 2), self.due("b", 2)], [0, 1, 0, 0])
+        r = pipeline.find(self.same(), id)
+        self.assertEqual((r["stage"], len(r["sent"]), r["later"]), ("Contacted", 1, None))
+
+    def test_the_other_computer_stays_off(self):
+        id = self.planned()
+        self.assertEqual((self.due("b", 2), self.due("b", 6)), (0, 0))
+        with self.on("b"):
+            self.assertIn("other computer", self.now(id)["missed"])
+        self.look("b")
+        self.assertEqual(self.due("a", 2), 0)
+
+    def test_what_happens_elsewhere_stops_it(self):
+        for what in ({"stage": "Rejected"}, "off", "sent"):
+            id = self.planned(company=f"Firm {what}")
+            with self.on("b"):
+                if what == "off":
+                    app.schedule({"id": id, "on": ""})
+                elif what == "sent":
+                    pipeline.record_sent(id, "Hello", "Hi Ann", "linkedin")
+                else:
+                    pipeline.update([id], what)
+            self.look("b")
+            self.assertEqual(self.due("a", 2), 0, what)
+            self.assertIsNone(pipeline.find(self.same(), id)["later"], what)
+
+    def test_planned_and_sent_at_the_same_time(self):
+        self.patch(mail, "send", mock.Mock(return_value="<sent>"))
+        id = self.both()
+        with self.on("a"):
+            store.save("keys.json", store.load("keys.json", {}) | {"gmail": "sam@x.test", "gmail_password": "p"})
+            app.schedule({"id": id, "after": 0, "on": (datetime.now() + timedelta(hours=1)).isoformat(timespec="minutes"), "subject": "Hello", "body": "Hi Ann"})
+        with self.on("b"):
+            pipeline.record_sent(id, "Hello", "Hi Ann", "linkedin")
+        r = pipeline.find(self.same(), id)
+        self.assertEqual((r["later"], len(r["sent"]), r["log"][-1]["what"]), (None, 1, "Cancelled the scheduled email"))
+
+    def test_without_notion_it_waits(self):
+        self.planned()
+        self.notion.down = True
+        self.assertEqual(self.due("a", 2), 0)
+        self.notion.down = False
+        self.assertEqual(self.due("a", 2), 1)
+
+    def test_a_copy_of_the_folder_is_another_computer(self):
+        id = self.planned()
+        for file in ("keys.json", pipeline.FILE, sync.FILE, ".computer"):
+            (self.folder / "b" / file).write_bytes((self.folder / "a" / file).read_bytes())
+        self.assertEqual((self.due("b", 2), self.due("a", 2)), (0, 1))
+        self.assertEqual(len(pipeline.find(self.same(), id)["sent"]), 1)
+
+    def test_already_sent_from_the_other(self):
+        id = self.both()
+        self.patch(mail, "send", mock.Mock(return_value="<sent>"))
+        for name in "ab":
+            with self.on(name):
+                store.save("keys.json", store.load("keys.json", {}) | {"gmail": "sam@x.test", "gmail_password": "p"})
+        message = {"id": id, "after": 0, "how": "gmail", "subject": "Hello", "body": "Hi Ann"}
+        with self.on("a"):
+            app.send_now(message)
+        self.look("a")
+        with self.on("b"), self.assertRaisesRegex(ValueError, "already sent"):
+            app.send_now(message)
+        self.assertEqual(mail.send.call_count, 1)
+
+    def test_off_again(self):
+        self.both()
+        with self.on("a"):
+            sync.disconnect()
+            calls = requests.Session.request.call_count
+            sync.catch_up(), sync.push(), sync.pull()
+            self.assertEqual((requests.Session.request.call_count, len(pipeline.rows()), sync.table(), store.load("keys.json", {})), (calls, 1, {}, {}))
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ A job that came through a recruiter says so in the name of its company: "Acme (v
 from __future__ import annotations
 
 import functools
+import hashlib
 import re
 import secrets
 from datetime import date, datetime, timedelta
@@ -62,11 +63,26 @@ def find(among: list[dict], id: str) -> dict:
     return row
 
 
-def _keys(r: dict) -> set[str]:
+def keys(r: dict) -> set[str]:
     """What makes two rows the same. A company without a role is one entry, and so is a researcher."""
     if r.get("paper"):
         return {(r["contact"].get("email") or r["contact"].get("bad") or r["id"]).lower()}
     return finder.keys(r["company"], r["role"], r["url"]) | (set() if r["role"] else {finder.plain(r["company"])})
+
+
+def untouched(r: dict) -> bool:
+    """Only a search result so far: nobody did anything with it."""
+    return r["stage"] == "Found" and r["updated"] == r["created"]
+
+
+def old_news(r: dict) -> bool:
+    """Nobody looked at it for a month, and the ad is old by now."""
+    return untouched(r) and r["created"] < (date.today() - timedelta(days=30)).isoformat()
+
+
+def writable(stage: str) -> bool:
+    """Whether a scheduled email still makes sense: they did not answer, and you are not done with them."""
+    return GROUPS.get(stage) in ("new", "apply", "waiting")
 
 
 # ---------------- people and their addresses ----------------
@@ -121,7 +137,8 @@ def _of_stranger(m: dict, have: list[dict]) -> dict | None:
     row = max((r for r in theirs if r["stage"] != "Not interested" and any(fits(r)[:3])), key=fits, default=None)
     if not row:
         firm = m["from"] if private else re.sub(r"(\.(co|com|org|net|ac))?\.\w+$", "", at).split(".")[-1].capitalize()  # "hr.acme.co.in" -> "Acme"
-        row = new(company=(private or program) and m["name"] or firm, recruiter=True, stage="Contacted", source="Your Gmail", notes=f"Wrote to you: {m['subject']}")
+        id = hashlib.sha256(m["id"].encode()).hexdigest()[:8]  # the same on every computer that reads this inbox, so that they make one entry together
+        row = new(id=id, company=(private or program) and m["name"] or firm, recruiter=True, stage="Contacted", source="Your Gmail", notes=f"Wrote to you: {m['subject']}")
         have.append(row)
     if not row["contact"].get("email") and not program:
         if row["contact"].get("name"):
@@ -150,10 +167,9 @@ def _greet(draft: dict, was: dict, now: dict) -> dict:
 
 def add_found(jobs: list[dict]) -> list[dict]:
     """Put search results into the pipeline and return the new ones. What is already there stays as it is, so a job you said no to never comes back."""
-    month_ago = (date.today() - timedelta(days=30)).isoformat()
     with changing() as have:
-        known = set().union(*map(_keys, have))
-        have[:] = [r for r in have if not (r["stage"] == "Found" and r["updated"] == r["created"] < month_ago)]  # nobody looked, and the ad is old by now
+        known = set().union(*map(keys, have))
+        have[:] = [r for r in have if not old_news(r)]
         fresh = []
         for j in jobs:
             same = finder.keys(j["company"], j["title"], j["url"])
@@ -174,7 +190,7 @@ def add(given: dict) -> dict:
         raise ValueError("Which company?")
     row = new(source="Added by you", stage="To apply", log=[{"at": stamp(), "what": "Added"}]) | given
     with changing() as have:
-        if hit := next((r for r in have if _keys(r) & _keys(row)), None):
+        if hit := next((r for r in have if keys(r) & keys(row)), None):
             raise ValueError(f"Already in your pipeline, under {hit['stage']}.")
         have.append(row)
     return row
@@ -188,7 +204,7 @@ def bring_in(table: list[dict]) -> int:
     """Take over the rows of a tracker, given as {column: text}. Rows you already work on here are left alone. Returns how many came in."""
     came = 0
     with changing() as have:
-        known = {k: r for r in have for k in _keys(r)}
+        known = {k: r for r in have for k in keys(r)}
         for t in table:
             get = lambda column: (t.get(column) or "").strip()  # noqa: B023, E731
             link = lambda column: v if (v := get(column)).startswith(("https://", "http://")) else ""  # noqa: B023, E731
@@ -204,12 +220,12 @@ def bring_in(table: list[dict]) -> int:
                       **{k: "" if v.startswith("Not ") else v for k, v in (("pay", get("Pay")), ("experience", get("Experience asked")))},
                       site=finder.website(get("Company"), f"{first.partition('@')[2]} {get('Notes')}"),
                       log=[{"at": stamp(), "what": "Brought in from Notion"}], **theirs)
-            if hit := next((known[k] for k in _keys(row) if k in known), None):
-                if hit["stage"] == "Found" and hit["updated"] == hit["created"]:  # only a search result so far: the tracker knows more
+            if hit := next((known[k] for k in keys(row) if k in known), None):
+                if untouched(hit):  # the tracker knows more
                     hit |= theirs | {"site": hit["site"] or row["site"], "updated": stamp(), "log": hit["log"] + row["log"]}
                     came += 1
                 continue
-            known |= dict.fromkeys(_keys(row), row)
+            known |= dict.fromkeys(keys(row), row)
             have.append(row)
             came += 1
     return came
@@ -304,7 +320,7 @@ def _move(r: dict, changes: dict) -> None:
         r["log"].append({"at": stamp(), "what": stage, "was": r["stage"]})
         if stage == "Applied":
             r["applied"] = stamp()
-        if r.get("later") and GROUPS.get(stage) not in ("new", "apply", "waiting"):  # they answered, or you are done with them
+        if r.get("later") and not writable(stage):
             r["log"][-1]["later"], r["later"] = r["later"], None
         r["remind"] = None  # an interview date means nothing once there is an offer
     r["unread"] = stage == "Replied"

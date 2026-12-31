@@ -30,6 +30,7 @@ This is for the person's own computer, where `data/` stays. Every job that `dail
 3. To write an email, use only facts that the person gave you. Save it as `{"draft": {"subject": "...", "body": "..."}}`. It then waits on the page, where they read it and send or schedule it. The page also reminds them of follow-ups. You cannot change the text or the contact of a scheduled email: they take it off the schedule on the page first.
 4. When they tell you what happened, save it: a `stage`, `notes`, or a reminder like `{"remind": {"on": "2026-05-20", "what": "Ask about the second round"}}`.
 5. A recruiter who finds jobs for them is an entry too: `{"company": "Some Agency", "recruiter": true, "stage": "Contacted"}`. A job that came through one says so in the name of its company: `"Acme (via Some Agency)"`, or `"Company not stated (via Some Agency)"` until the recruiter tells. The page counts interviews by where a job came from, so keep to this form.
+6. If they connected Notion in Settings, the table “Job Finder” in their Notion is this same list. With a Notion connection of your own you can read it from anywhere, and change `Stage` and `Notes`. Every other column is overwritten, and rows that you add there are ignored: use `add` on their computer. The last column holds the whole entry, so leave it as it is. What you change with the commands above goes to Notion while the page is running.
 
 ## Every morning
 

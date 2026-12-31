@@ -92,7 +92,8 @@ function drawList() {
 function nothing() {
   if (S.rows.length) return h('div', { class: 'none' }, h('h2', null, view.words ? 'Nothing found' : 'Nothing here'), h('p', null, view.words ? `No entry has “${view.words}”.` : 'Everything in this list is done.'));
   return h('div', { class: 'none' }, h('h2', null, 'Your applications go here'), h('p', null, 'Search the job sites, or add a company you already know.'),
-    h('div', { class: 'row' }, h('a', { class: 'main', href: '/?page=find', 'data-go': 'find' }, 'Find jobs'), h('button', { type: 'button', class: 'plain', onclick: () => addCompany() }, 'Add company')));
+    h('div', { class: 'row' }, h('a', { class: 'main', href: '/?page=find', 'data-go': 'find' }, 'Find jobs'), h('button', { type: 'button', class: 'plain', onclick: () => addCompany() }, 'Add company')),
+    !S.setup.sync && h('p', { style: 'margin-top: 28px' }, 'Is your list on another computer? ', h('a', { class: 'link', href: '/?page=settings', 'data-go': 'settings' }, 'Connect Notion'), ' there and here, and it comes over.'));
 }
 
 // A job that came through a recruiter says so in the name of its company: "Acme (via Some Agency)".
@@ -145,7 +146,7 @@ function drawBulk() {
   main.append(h('div', { class: 'bulk', role: 'region', 'aria-label': 'Selected entries' }, `${ids.length} selected`,
     h('button', { type: 'button', class: 'ghost', onclick: (e) => menu(e.currentTarget, stages(null, (s) => done(s)())) }, 'Move to', icon('down', 12)),
     h('button', { type: 'button', class: 'ghost', onclick: done('Not interested') }, 'Not interested'),
-    S.setup.connected.notion_token && h('button', { type: 'button', class: 'ghost', onclick: attempt(async () => { await begin('save', { ids }); view.picked.clear(); drawList(); }) }, 'Copy to Notion'),
+    S.setup.tracker && h('button', { type: 'button', class: 'ghost', onclick: attempt(async () => { await begin('save', { ids }); view.picked.clear(); drawList(); }) }, 'Copy to my tracker'),
     h('button', { type: 'button', class: 'ghost', 'aria-label': 'Select none', onclick() { view.picked.clear(); drawList(); } }, icon('close', 13))));
 }
 
